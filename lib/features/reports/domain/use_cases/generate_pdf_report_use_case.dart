@@ -41,6 +41,7 @@ class GeneratePdfReportUseCase {
 
       document.addPage(
         pw.MultiPage(
+          maxPages: 1000,
           pageFormat: PdfPageFormat.a4,
           margin: const pw.EdgeInsets.all(32),
           build: (context) => [
@@ -111,6 +112,7 @@ class GeneratePdfReportUseCase {
 
       document.addPage(
         pw.MultiPage(
+          maxPages: 1000,
           pageFormat: PdfPageFormat.a4,
           margin: const pw.EdgeInsets.all(32),
           build: (context) => [

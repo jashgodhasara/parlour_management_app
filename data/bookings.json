@@ -8,7 +8,7 @@
     "totalAmount": 4497,
     "bookingDate": "2026-10-10",
     "timeSlot": "12:00 PM",
-    "status": "Pending",
+    "status": "Cancelled",
     "notes": "",
     "createdAt": "2026-10-10T12:20:00.000Z"
   },
@@ -21,7 +21,7 @@
     "totalAmount": 1499,
     "bookingDate": "2026-10-10",
     "timeSlot": "10:30 AM",
-    "status": "Pending",
+    "status": "Cancelled",
     "notes": "",
     "createdAt": "2026-10-10T12:15:00.000Z"
   },
@@ -34,7 +34,7 @@
     "totalAmount": 1999,
     "bookingDate": "2026-10-10",
     "timeSlot": "02:00 PM",
-    "status": "Pending",
+    "status": "Cancelled",
     "notes": "",
     "createdAt": "2026-10-10T12:25:00.000Z"
   },
@@ -47,7 +47,7 @@
     "totalAmount": 999,
     "bookingDate": "2026-10-10",
     "timeSlot": "03:30 PM",
-    "status": "Pending",
+    "status": "Cancelled",
     "notes": "",
     "createdAt": "2026-10-10T12:30:00.000Z"
   }

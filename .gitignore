@@ -44,3 +44,22 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local private imports & signing secrets (never commit)
+private_import/
+data/
+*.xlsx
+*.xls
+.env
+.env.*
+!.env.example
+scripts/*.local.*
+functions/lib/
+lib/customer_seed_data.dart
+online_booking_web/app.apk
+*.jks
+key.properties
+android/key.properties
+android/upload-keystore.jks
+*.apk
+*.aab

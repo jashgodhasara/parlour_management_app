@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 class LocalAppStore {
@@ -6,10 +8,16 @@ class LocalAppStore {
   static const _databaseVersion = 1;
   static const _stateTable = 'app_state';
   static const _stateKey = 'current';
+  static const _webPrefsKey = 'parlour_local_store_state_v1';
 
   Database? _database;
 
   Future<String?> loadStateJson() async {
+    if (kIsWeb) {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(_webPrefsKey);
+    }
+
     final db = await _openDatabase();
     final rows = await db.query(
       _stateTable,
@@ -23,6 +31,12 @@ class LocalAppStore {
   }
 
   Future<void> saveStateJson(String json) async {
+    if (kIsWeb) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_webPrefsKey, json);
+      return;
+    }
+
     final db = await _openDatabase();
     await db.insert(
       _stateTable,

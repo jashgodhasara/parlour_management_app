@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import '../../../core/services/whatsapp_webhook_service.dart';
 
 /// Data model representing an Online Booking Request from Web Form
 class OnlineBooking {
@@ -150,18 +154,9 @@ class OnlineBooking {
 
 /// Firebase Firestore & Live Backend API Service for Online Bookings
 class FirestoreBookingService {
-  static const String defaultProjectId = 'parlour-management-app';
+  static const String defaultProjectId = 'furni-d0a48';
   static const String defaultBookingUrl =
-      'https://nupur-beauty-parlour.onrender.com/';
-  static const String cloudStorageUrl =
-      'https://crudcrud.com/api/3ab44908d0ed4fe0ba41a7ae4600b357/bookings';
-  static const String defaultBackendApiUrl =
-      'https://nupur-beauty-parlour.onrender.com/api';
-  static const List<String> backendEndpoints = [
-    'https://nupur-beauty-parlour.onrender.com/api',
-    'https://nupur-beauty-parlour-api.onrender.com/api',
-    'http://192.168.1.11:10000/api',
-  ];
+      'https://parlour-management-app.web.app/#/book/default';
   static const String prefsKeyProjectId = 'firebase_firestore_project_id';
   static const String prefsKeyBookingUrl = 'online_booking_web_url';
 
@@ -185,135 +180,30 @@ class FirestoreBookingService {
     await prefs.setString(prefsKeyBookingUrl, url.trim());
   }
 
-  /// Fetch bookings from Global Cloud Store and live Backend API
-  static Future<List<OnlineBooking>> fetchFromBackendApi() async {
-    // 1. Fetch from Global Cloud Store (instant 24/7 internet sync without any server)
-    try {
-      final res = await http
-          .get(Uri.parse(cloudStorageUrl))
-          .timeout(const Duration(seconds: 10));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is List) {
-          final list = decoded.map((e) {
-            final m = Map<String, dynamic>.from(e as Map);
-            final id = m['_id']?.toString() ?? m['id']?.toString();
-            return OnlineBooking.fromJson(m, id);
-          }).toList();
-          if (list.isNotEmpty) return list;
-        } else if (decoded is Map && decoded['data'] is Map) {
-          final list = decoded['data']['bookings'] as List<dynamic>? ?? [];
-          if (list.isNotEmpty) {
-            return list
-                .map((e) => OnlineBooking.fromJson(Map<String, dynamic>.from(e as Map)))
-                .toList();
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('Cloud DB fetch error: $e');
-    }
+  /// Legacy unauthenticated third-party endpoints removed for security.
+  static Future<List<OnlineBooking>> fetchFromBackendApi() async => const [];
 
-    // 2. Fetch from backendEndpoints
-    for (final base in backendEndpoints) {
-      try {
-        final url = Uri.parse('$base/bookings');
-        final response =
-            await http.get(url).timeout(const Duration(seconds: 4));
-        if (response.statusCode == 200) {
-          final decoded = jsonDecode(response.body);
-          if (decoded is List) {
-            return decoded
-                .map((e) => OnlineBooking.fromJson(Map<String, dynamic>.from(e as Map)))
-                .toList();
-          }
-        }
-      } catch (_) {}
-    }
-    return [];
-  }
-
-  /// Update booking status on Global Cloud Store & Backend API ('Confirmed' or 'Cancelled')
+  /// Legacy unauthenticated third-party endpoints removed for security.
   static Future<bool> updateStatusOnBackendApi({
     required String bookingId,
     required String newStatus,
-  }) async {
-    bool ok = false;
+  }) async =>
+      false;
 
-    // 1. Update in Global Cloud Store
-    try {
-      final res = await http
-          .get(Uri.parse(cloudStorageUrl))
-          .timeout(const Duration(seconds: 10));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is List) {
-          for (var item in decoded) {
-            if (item is Map) {
-              final m = Map<String, dynamic>.from(item);
-              final id = m['_id']?.toString() ?? m['id']?.toString();
-              if (id == bookingId || m['bookingRef'] == bookingId) {
-                final updateId = m['_id']?.toString();
-                m.remove('_id');
-                m['status'] = newStatus;
-                if (updateId != null && updateId.isNotEmpty) {
-                  final putRes = await http.put(
-                    Uri.parse('$cloudStorageUrl/$updateId'),
-                    headers: {'Content-Type': 'application/json'},
-                    body: jsonEncode(m),
-                  ).timeout(const Duration(seconds: 10));
-                  if (putRes.statusCode == 200) {
-                    ok = true;
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('Cloud status update error: $e');
-    }
-
-    // 2. Update on backendEndpoints
-    for (final base in backendEndpoints) {
-      try {
-        final url = Uri.parse('$base/bookings/$bookingId/status');
-        final response = await http
-            .post(
-              url,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'status': newStatus}),
-            )
-            .timeout(const Duration(seconds: 4));
-        if (response.statusCode == 200) {
-          ok = true;
-        }
-      } catch (_) {}
-    }
-    return ok;
-  }
-
-  /// Sync app manual appointments to Backend API so slots are locked on website
+  /// Legacy unauthenticated third-party endpoints removed for security.
   static Future<bool> syncAppAppointmentsToBackendApi(
-      List<Map<String, dynamic>> appointments) async {
-    bool ok = false;
-    for (final base in backendEndpoints) {
-      try {
-        final url = Uri.parse('$base/sync-app-appointments');
-        final response = await http
-            .post(
-              url,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'appointments': appointments}),
-            )
-            .timeout(const Duration(seconds: 4));
-        if (response.statusCode == 200) {
-          ok = true;
-        }
-      } catch (_) {}
-    }
-    return ok;
+          List<Map<String, dynamic>> appointments) async =>
+      false;
+
+  static Future<Map<String, String>> _authHeaders() async {
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    try {
+      final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $token';
+      }
+    } catch (_) {}
+    return headers;
   }
 
   /// Fetch bookings from Firestore REST API
@@ -321,7 +211,9 @@ class FirestoreBookingService {
     final url = Uri.parse(
       'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents/online_bookings',
     );
-    final response = await http.get(url).timeout(const Duration(seconds: 10));
+    final headers = await _authHeaders();
+    final response =
+        await http.get(url, headers: headers).timeout(const Duration(seconds: 10));
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -344,10 +236,11 @@ class FirestoreBookingService {
       final url = Uri.parse(
         'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents/online_bookings/$docId?updateMask.fieldPaths=status',
       );
+      final headers = await _authHeaders();
       final response = await http
           .patch(
             url,
-            headers: {'Content-Type': 'application/json'},
+            headers: headers,
             body: jsonEncode({
               'fields': {
                 'status': {'stringValue': newStatus},
@@ -372,10 +265,11 @@ class FirestoreBookingService {
       final url = Uri.parse(
         'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents/online_bookings?documentId=${booking.id}',
       );
+      final headers = await _authHeaders();
       final response = await http
           .post(
             url,
-            headers: {'Content-Type': 'application/json'},
+            headers: headers,
             body: jsonEncode({
               'fields': {
                 'bookingRef': {'stringValue': booking.bookingRef},
@@ -477,28 +371,10 @@ class _OnlineBookingsScreenState extends State<OnlineBookingsScreen> {
       }
     }
 
-    // 2. Fetch live from Render Backend API
-    bool syncedWithBackend = false;
-    try {
-      final apiList = await FirestoreBookingService.fetchFromBackendApi();
-      if (apiList.isNotEmpty) {
-        final Map<String, OnlineBooking> map = {
-          for (var b in localList) b.id: b,
-        };
-        for (var b in apiList) {
-          map[b.id] = b;
-        }
-        localList = map.values.toList();
-        syncedWithBackend = true;
-      }
-    } catch (e) {
-      debugPrint('Backend API fetch error: $e');
-    }
-
     // 3. Fetch live from Firestore if configured
     bool syncedWithFirestore = false;
     try {
-      if (_firebaseProjectId.isNotEmpty && _firebaseProjectId != FirestoreBookingService.defaultProjectId) {
+      if (_firebaseProjectId.isNotEmpty) {
         final firestoreList =
             await FirestoreBookingService.fetchFromFirestore(_firebaseProjectId);
         if (firestoreList.isNotEmpty) {
@@ -544,7 +420,7 @@ class _OnlineBookingsScreenState extends State<OnlineBookingsScreen> {
     if (mounted) {
       setState(() => _isLoading = false);
 
-      if (syncedWithBackend) {
+      if (syncedWithFirestore) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('✅ ${_bookings.length} ઓનલાઇન બુકિંગ ક્લાઉડમાંથી મળ્યા!'),
@@ -775,18 +651,26 @@ class _OnlineBookingsScreenState extends State<OnlineBookingsScreen> {
       amount: booking.totalAmount,
     );
 
-    // 2. Update status in Render Backend API & Firestore
-    await FirestoreBookingService.updateStatusOnBackendApi(
-      bookingId: booking.id,
-      newStatus: 'Confirmed',
-    );
-    if (_firebaseProjectId.isNotEmpty && _firebaseProjectId != FirestoreBookingService.defaultProjectId) {
+    // 2. Update status in Firestore
+    if (_firebaseProjectId.isNotEmpty) {
       await FirestoreBookingService.updateStatusInFirestore(
         projectId: _firebaseProjectId,
         docId: booking.id,
         newStatus: 'Confirmed',
       );
     }
+
+    // Trigger n8n WhatsApp Cloud API confirmation webhook
+    unawaited(WhatsappWebhookService.sendBookingStatusWebhook(
+      bookingId: booking.bookingRef.isNotEmpty ? booking.bookingRef : booking.id,
+      clientName: booking.customerName,
+      clientPhone: booking.customerPhone,
+      parlourName: widget.parlourName,
+      bookingDate: DateFormat('dd/MM/yyyy').format(booking.bookingDate),
+      bookingTime: booking.timeSlot,
+      serviceName: booking.serviceNames,
+      isConfirmed: true,
+    ));
 
     // 3. Update local state
     setState(() {
@@ -888,18 +772,26 @@ class _OnlineBookingsScreenState extends State<OnlineBookingsScreen> {
 
     if (confirm != true) return;
 
-    // Update in Render Backend API & Firestore
-    await FirestoreBookingService.updateStatusOnBackendApi(
-      bookingId: booking.id,
-      newStatus: 'Cancelled',
-    );
-    if (_firebaseProjectId.isNotEmpty && _firebaseProjectId != FirestoreBookingService.defaultProjectId) {
+    // Update status in Firestore
+    if (_firebaseProjectId.isNotEmpty) {
       await FirestoreBookingService.updateStatusInFirestore(
         projectId: _firebaseProjectId,
         docId: booking.id,
         newStatus: 'Cancelled',
       );
     }
+
+    // Trigger n8n WhatsApp Cloud API not-confirmed webhook
+    unawaited(WhatsappWebhookService.sendBookingStatusWebhook(
+      bookingId: booking.bookingRef.isNotEmpty ? booking.bookingRef : booking.id,
+      clientName: booking.customerName,
+      clientPhone: booking.customerPhone,
+      parlourName: widget.parlourName,
+      bookingDate: DateFormat('dd/MM/yyyy').format(booking.bookingDate),
+      bookingTime: booking.timeSlot,
+      serviceName: booking.serviceNames,
+      isConfirmed: false,
+    ));
 
     setState(() {
       final index = _bookings.indexWhere((b) => b.id == booking.id);

@@ -1,0 +1,427 @@
+rules_version = '2';
+
+// ===============================================================
+// Parlour Pro — Multi-Tenant SaaS Firestore Security Rules
+// ===============================================================
+// Custom claims required on Firebase Auth tokens:
+//   - Developer: { role: 'developer' }
+//   - Admin:     { role: 'admin', parlourId: '<parlourId>' }
+//   - Staff:     { role: 'staff', parlourId: '<parlourId>' }
+//
+// Zero standing access for Developer to any parlour's customer PII,
+// bills, money, or secrets. Every tenant is strictly isolated by
+// parlourId. Expired or blocked parlours can still READ/EXPORT their
+// own data, but cannot create new bills.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isDeveloper() {
+      return isSignedIn() &&
+             (request.auth.token.role == 'developer' ||
+              request.auth.token.developer == true ||
+              (request.auth.token.email == 'jashgodhasara06@gmail.com' &&
+               request.auth.token.email_verified == true));
+    }
+
+    function belongsToParlour(parlourId) {
+      return isSignedIn() &&
+             request.auth.token.parlourId == parlourId;
+    }
+
+    function parlourDoc(parlourId) {
+      return get(/databases/$(database)/documents/parlours/$(parlourId));
+    }
+
+    function memberPath(parlourId) {
+      return /databases/$(database)/documents/parlours/$(parlourId)/members/$(request.auth.uid);
+    }
+
+    function isActiveMember(parlourId) {
+      return belongsToParlour(parlourId) &&
+             exists(memberPath(parlourId)) &&
+             get(memberPath(parlourId)).data.active == true;
+    }
+
+    function isTenantAdmin(parlourId) {
+      return isActiveMember(parlourId) &&
+             request.auth.token.role == 'admin' &&
+             get(memberPath(parlourId)).data.role == 'admin';
+    }
+
+    function isTenantStaff(parlourId) {
+      return isActiveMember(parlourId) &&
+             request.auth.token.role == 'staff' &&
+             get(memberPath(parlourId)).data.role == 'staff';
+    }
+
+    function isTenantMember(parlourId) {
+      return isTenantAdmin(parlourId) || isTenantStaff(parlourId);
+    }
+
+    function isLicenseActive(parlourId) {
+      return exists(/databases/$(database)/documents/parlours/$(parlourId)) &&
+             parlourDoc(parlourId).data.status in ['trial', 'paid'];
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'staff'];
+    }
+
+    function isValidStatus(status) {
+      return status in ['trial', 'paid', 'expired', 'blocked', 'deleted'];
+    }
+
+    function isValidBill(data) {
+      return data.keys().hasAll(['id', 'customerName', 'total']) &&
+             data.id is string && data.id.size() > 0 && data.id.size() <= 100 &&
+             data.customerName is string && data.customerName.size() <= 160 &&
+             (data.total is int || data.total is float) && data.total >= 0 &&
+             (!('isCancelled' in data) || data.isCancelled is bool) &&
+             (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 500));
+    }
+
+    function isValidBillCancel(newData, oldData) {
+      return newData.isCancelled == true &&
+             newData.cancelReason is string &&
+             newData.cancelReason.size() >= 3 &&
+             oldData.isCancelled != true;
+    }
+
+    function isValidHistoryEvent(data) {
+      return data.keys().hasAll(['action', 'byUid', 'at']) &&
+             data.action in ['created', 'edited', 'cancelled'] &&
+             data.byUid == request.auth.uid;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['name']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             (!('referredBy' in data) || (data.referredBy is string && data.referredBy.size() <= 160));
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll(['customerName']) &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 160 &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 30)) &&
+             (!('serviceName' in data) || (data.serviceName is string && data.serviceName.size() <= 300)) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 40)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    // ---------------------------------------------------------------
+    // Parlour License Metadata (NO customer PII)
+    // ---------------------------------------------------------------
+    match /parlours/{parlourId} {
+      allow get: if isDeveloper() || isTenantMember(parlourId) ||
+                    (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isDeveloper();
+      allow create: if (isDeveloper() &&
+                       request.resource.data.keys().hasAll(['id', 'parlour', 'status', 'plan']) &&
+                       isValidStatus(request.resource.data.status)) ||
+                      (isSignedIn() &&
+                       request.resource.data.ownerUid == request.auth.uid &&
+                       request.resource.data.keys().hasAll(['id', 'parlour', 'status', 'plan']) &&
+                       isValidStatus(request.resource.data.status));
+      allow update: if (isDeveloper() &&
+                       isValidStatus(request.resource.data.status) &&
+                       (request.resource.data.status != 'deleted' ||
+                        'deletedAt' in request.resource.data)) ||
+                      (isSignedIn() &&
+                       resource.data.ownerUid == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['parlour', 'owner', 'phone', 'city', 'platform',
+                                   'bills', 'clients', 'features', 'lastActiveAt']));
+      // Soft delete only — hard delete disabled for clients.
+      allow delete: if false;
+
+      // -------------------------------------------------------------
+      // Members & Roles
+      // -------------------------------------------------------------
+      match /members/{uid} {
+        allow get: if isTenantAdmin(parlourId) ||
+                      (belongsToParlour(parlourId) && request.auth.uid == uid);
+        allow list: if isTenantAdmin(parlourId);
+        allow create: if isTenantAdmin(parlourId) &&
+                         isValidRole(request.resource.data.role) &&
+                         request.resource.data.active is bool;
+        allow update: if (isTenantAdmin(parlourId) &&
+                          isValidRole(request.resource.data.role)) ||
+                         // Allow user to clear their own first-login flag only
+                         (belongsToParlour(parlourId) &&
+                          request.auth.uid == uid &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['mustChangePassword']) &&
+                          request.resource.data.mustChangePassword == false);
+        allow delete: if isTenantAdmin(parlourId) && uid != request.auth.uid;
+      }
+
+      // -------------------------------------------------------------
+      // Customers (Isolated from Developer; Staff cannot delete)
+      // -------------------------------------------------------------
+      match /customers/{customerId} {
+        allow read: if isTenantMember(parlourId);
+        allow create, update: if isTenantMember(parlourId) &&
+                                 isValidCustomer(request.resource.data);
+        allow delete: if isTenantAdmin(parlourId);
+      }
+
+      // -------------------------------------------------------------
+      // Appointments (Isolated from Developer; Staff cannot delete)
+      // -------------------------------------------------------------
+      match /appointments/{appointmentId} {
+        allow read: if isTenantMember(parlourId);
+        allow create, update: if isTenantMember(parlourId) &&
+                                 isValidAppointment(request.resource.data);
+        allow delete: if isTenantAdmin(parlourId);
+      }
+
+      // -------------------------------------------------------------
+      // Services Catalog (Active catalog public-readable for online
+      // booking; all members read; Admin writes)
+      // -------------------------------------------------------------
+      match /services/{serviceId} {
+        allow read: if isTenantMember(parlourId) ||
+                       resource.data.active == true;
+        allow create, update, delete: if isTenantAdmin(parlourId);
+      }
+
+      // -------------------------------------------------------------
+      // Bills (Read allowed even when expired for export; CREATE
+      // requires active license; NO hard delete; Cancel is Admin-only)
+      // -------------------------------------------------------------
+      match /bills/{billId} {
+        allow read: if isTenantMember(parlourId);
+        allow create: if isTenantMember(parlourId) &&
+                         isLicenseActive(parlourId) &&
+                         isValidBill(request.resource.data) &&
+                         (!('isCancelled' in request.resource.data) ||
+                          request.resource.data.isCancelled == false);
+        allow update: if isValidBill(request.resource.data) && (
+          (isTenantAdmin(parlourId) && (
+            !('isCancelled' in request.resource.data) ||
+            request.resource.data.isCancelled == resource.data.isCancelled ||
+            isValidBillCancel(request.resource.data, resource.data)
+          )) ||
+          (isTenantStaff(parlourId) &&
+           isLicenseActive(parlourId) &&
+           resource.data.isCancelled != true &&
+           request.resource.data.isCancelled != true)
+        );
+        allow delete: if false;
+
+        match /history/{eventId} {
+          allow read: if isTenantMember(parlourId);
+          allow create: if isTenantMember(parlourId) &&
+                           isValidHistoryEvent(request.resource.data);
+          allow update, delete: if false;
+        }
+      }
+
+      // -------------------------------------------------------------
+      // Admin-Only Business Modules (NO Staff, NO Developer)
+      // -------------------------------------------------------------
+      match /purchases/{purchaseId} {
+        allow read, write: if isTenantAdmin(parlourId);
+      }
+
+      match /investments/{investmentId} {
+        allow read, write: if isTenantAdmin(parlourId);
+      }
+
+      match /bankAccounts/{accountId} {
+        allow read, write: if isTenantAdmin(parlourId);
+      }
+
+      match /auditLog/{eventId} {
+        allow read: if isTenantAdmin(parlourId);
+        allow create: if isTenantMember(parlourId);
+        allow update, delete: if false;
+      }
+
+      // Server-managed atomic sequence counters (Cloud Functions write only)
+      match /counters/{counterId} {
+        allow read: if isTenantMember(parlourId);
+        allow write: if false;
+      }
+
+      match /settings/general {
+        allow read: if isTenantMember(parlourId);
+        allow write: if isTenantAdmin(parlourId);
+      }
+
+      // Secrets (e.g. WhatsApp/Green API token) — Cloud Functions ONLY
+      match /settings/secrets {
+        allow read, write: if false;
+      }
+
+      // Memberships, Packages & Coupons (Members read; Admin writes)
+      match /memberships/{id} {
+        allow read: if isTenantMember(parlourId);
+        allow write: if isTenantAdmin(parlourId);
+      }
+
+      match /coupons/{id} {
+        allow read: if isTenantMember(parlourId);
+        allow write: if isTenantAdmin(parlourId);
+      }
+
+      // Inventory (Members read for billing; Admin writes stock)
+      match /inventory/{id} {
+        allow read: if isTenantMember(parlourId);
+        allow write: if isTenantAdmin(parlourId);
+      }
+
+      // Admin-Only V2 Modules (Expenses, Staff Attendance, Day Close)
+      match /expenses/{id} {
+        allow read, write: if isTenantAdmin(parlourId);
+      }
+
+      match /staffAttendance/{id} {
+        allow read, write: if isTenantAdmin(parlourId);
+      }
+
+      match /dayClose/{id} {
+        allow read, write: if isTenantAdmin(parlourId);
+      }
+
+      // Automated backup manifest (Admin read; Cloud Functions write)
+      match /backupManifest/{dateId} {
+        allow read: if isTenantAdmin(parlourId);
+        allow write: if false;
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Per-User / Per-Device App-State Cloud Sync
+    // Collection: backups
+    // Document ID: uid_<firebaseUid> (cross-device) or <deviceId>
+    // ---------------------------------------------------------------
+    function isValidBackupDoc() {
+      let data = request.resource.data;
+      return data.keys().hasAll(['deviceId', 'payloadJson', 'backedUpAt', 'ownerUid']) &&
+             data.keys().hasOnly(['deviceId', 'payloadJson', 'backedUpAt', 'ownerUid']) &&
+             data.deviceId is string && data.deviceId.size() > 0 && data.deviceId.size() <= 128 &&
+             data.payloadJson is string && data.payloadJson.size() > 0 && data.payloadJson.size() <= 900000 &&
+             data.backedUpAt is string && data.backedUpAt.size() > 0 && data.backedUpAt.size() <= 64 &&
+             data.ownerUid is string && data.ownerUid == request.auth.uid;
+    }
+
+    match /backups/{syncKey} {
+      allow get: if isSignedIn() && (
+        syncKey == ('uid_' + request.auth.uid) ||
+        (resource != null && resource.data.ownerUid == request.auth.uid)
+      );
+      allow list: if false;
+      allow create: if isSignedIn() && isValidBackupDoc();
+      allow update: if isSignedIn() && isValidBackupDoc() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // SaaS Plans (feature flags) — Signed-in read; Developer write
+    // ---------------------------------------------------------------
+    match /plans/{planId} {
+      allow read: if isSignedIn();
+      allow write: if isDeveloper();
+    }
+
+    // ---------------------------------------------------------------
+    // Support Tickets (NO customer PII) — Tenant Admin own ticket;
+    // Developer reads/updates status
+    // ---------------------------------------------------------------
+    match /supportTickets/{ticketId} {
+      allow get: if isDeveloper() ||
+                    (isSignedIn() &&
+                     request.auth.token.role == 'admin' &&
+                     resource.data.parlourId == request.auth.token.parlourId);
+      allow list: if isDeveloper();
+      allow create: if isSignedIn() &&
+                       request.auth.token.role == 'admin' &&
+                       request.resource.data.parlourId == request.auth.token.parlourId;
+      allow update: if isDeveloper();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Public Online Bookings (Customer Web Form -> Parlour App)
+    // Collection: online_bookings
+    // - Public customer can CREATE a valid 'Pending' booking request.
+    // - Only signed-in users (parlour admin/staff) can READ or UPDATE status.
+    // - No public read/list and no delete.
+    // ---------------------------------------------------------------
+    function isValidOnlineBookingCreate() {
+      let data = request.resource.data;
+      return data.keys().hasAll([
+               'bookingRef',
+               'parlourId',
+               'customerName',
+               'customerPhone',
+               'serviceNames',
+               'totalAmount',
+               'bookingDate',
+               'timeSlot',
+               'status',
+               'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'bookingRef',
+               'parlourId',
+               'customerName',
+               'customerPhone',
+               'serviceNames',
+               'totalAmount',
+               'bookingDate',
+               'timeSlot',
+               'status',
+               'notes',
+               'durationMinutes',
+               'createdAt'
+             ]) &&
+             data.bookingRef is string && data.bookingRef.size() >= 3 && data.bookingRef.size() <= 40 &&
+             data.parlourId is string && data.parlourId.size() >= 1 && data.parlourId.size() <= 100 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
+             data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20 &&
+             data.serviceNames is string && data.serviceNames.size() >= 1 && data.serviceNames.size() <= 500 &&
+             (data.totalAmount is int || data.totalAmount is float) &&
+             data.totalAmount >= 0 && data.totalAmount <= 1000000 &&
+             data.bookingDate is string && data.bookingDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.timeSlot is string && data.timeSlot.size() >= 3 && data.timeSlot.size() <= 20 &&
+             data.status == 'Pending' &&
+             data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 50 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 480));
+    }
+
+    function isValidOnlineBookingStatusUpdate() {
+      let data = request.resource.data;
+      return data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+             data.status in ['Pending', 'Confirmed', 'Cancelled'];
+    }
+
+    match /online_bookings/{bookingId} {
+      allow read: if isTenantMember(resource.data.parlourId);
+      allow create: if isValidOnlineBookingCreate();
+      allow update: if isTenantMember(resource.data.parlourId) &&
+                       isValidOnlineBookingStatusUpdate();
+      allow delete: if false;
+    }
+  }
+}

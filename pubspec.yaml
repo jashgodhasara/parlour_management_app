@@ -27,6 +27,11 @@ dependencies:
   # DI
   get_it: ^9.2.1
 
+  # Firebase (Phase 2: real auth + shared Firestore offline data)
+  firebase_core: ^3.13.0
+  firebase_auth: ^5.5.2
+  cloud_firestore: ^5.6.6
+
   # Google Drive backup
   googleapis: ^16.0.0
   google_sign_in: ^7.2.0
@@ -54,6 +59,8 @@ dependencies:
   url_launcher: ^6.3.2
   file_selector: ^1.1.0
   excel: ^4.0.6
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^7.5.0
 
 dev_dependencies:
   flutter_test:

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:parlour_management_app/main.dart';
+import 'package:parlour_management_app/core/models/parlour_models.dart';
 
 void main() {
   test('InvestmentTransaction JSON serialization and calculations', () {

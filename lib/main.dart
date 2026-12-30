@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:excel/excel.dart' as xlsx;
 import 'package:file_selector/file_selector.dart';
@@ -10,10 +11,13 @@ import 'package:flutter_contacts/flutter_contacts.dart' as phone_contacts;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -21,14 +25,35 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+
 import 'core/database/local_app_store.dart';
-import 'customer_seed_data.dart';
+import 'core/services/auth_service.dart';
+import 'core/services/booking_slot_policy.dart';
+import 'core/services/email_invite_service.dart';
+import 'core/services/firestore_repository.dart';
+import 'core/services/offline_sync_coordinator.dart';
+import 'features/auth/presentation/admin_account_management_dialog.dart';
+import 'firebase_options.dart';
+import 'core/services/cloud_trial_service.dart';
+import 'auth_and_dev.dart';
+import 'core/services/role_policy.dart';
+import 'core/models/bill_audit.dart';
+import 'core/models/parlour_models.dart';
+import 'core/services/backup_export_service.dart';
+import 'core/services/whatsapp_webhook_service.dart';
+import 'app/route_guard.dart';
+import 'features/online_booking/presentation/public_booking_screen.dart';
 import 'features/appointments/presentation/online_bookings_screen.dart';
+import 'core/theme/parlour_theme.dart';
+import 'core/widgets/theme_toggle_button.dart';
+import 'features/profile/presentation/personal_profile_screen.dart';
+import 'features/setup/presentation/setup_parlour_pin_screen.dart';
 import 'screen/screen.dart';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
-final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier(ThemeMode.light);
 
 const _googleSignInServerClientId = String.fromEnvironment(
   'GOOGLE_SIGN_IN_SERVER_CLIENT_ID',
@@ -133,7 +158,7 @@ Future<void> cancelAppointmentNotification(Appointment appointment) async {
   );
 }
 
-// ── Daily morning summary notification ───────────────────────────────────────
+// â”€â”€ Daily morning summary notification â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const int _dailySummaryNotificationId = 999001;
 
@@ -151,7 +176,7 @@ Future<void> scheduleDailySummaryNotification(
 
   final now = DateTime.now();
 
-  // Determine next 9:00 AM — today if it's still before 9 AM, else tomorrow.
+  // Determine next 9:00 AM â€” today if it's still before 9 AM, else tomorrow.
   DateTime next9am = DateTime(now.year, now.month, now.day, 9, 0);
   if (now.isAfter(next9am)) {
     next9am = next9am.add(const Duration(days: 1));
@@ -179,7 +204,7 @@ Future<void> scheduleDailySummaryNotification(
   final firstTime = _formatTime(first.time);
 
   final title =
-      '📅 Today\'s Schedule — $count appointment${count == 1 ? '' : 's'}';
+      'Today\'s Schedule - $count appointment${count == 1 ? '' : 's'}';
   final body = 'First customer: ${first.customerName} at $firstTime';
 
   final scheduledDate = tz.TZDateTime.from(next9am, tz.local);
@@ -219,6 +244,25 @@ String _formatTime(TimeOfDay time) {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+    }
+  } catch (e) {
+    if (kDebugMode) {
+      debugPrint('Firebase init notice: $e');
+    }
+  }
+  try {
+    await FirestoreRepository().enableOfflinePersistence();
+  } catch (e) {
+    if (kDebugMode) {
+      debugPrint('Firestore persistence notice: $e');
+    }
+  }
+  await loadSavedThemeMode();
   tz.initializeTimeZones();
   await _initializeGoogleSignIn();
 
@@ -299,247 +343,14 @@ class ParlourManagementApp extends StatelessWidget {
       valueListenable: appThemeMode,
       builder: (context, themeMode, _) {
         return MaterialApp(
-          title: 'Nupur Beauty Parlour',
+          title: 'Parlour Pro',
           debugShowCheckedModeBanner: false,
           builder: phonePreview
               ? (context, child) => IphonePasscodeScreen(child: child)
               : null,
           themeMode: themeMode,
-          theme: ThemeData(
-            useMaterial3: true,
-            brightness: Brightness.light,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xff0369A1),
-              brightness: Brightness.light,
-              primary: const Color(0xff0369A1),
-              secondary: const Color(0xff38BDF8),
-              tertiary: const Color(0xff0369A1),
-              surface: Colors.white,
-            ),
-            scaffoldBackgroundColor: const Color(0xffF0F7FF),
-            dialogBackgroundColor: const Color(0xffF0F7FF),
-            dialogTheme: DialogThemeData(
-              backgroundColor: const Color(0xffF0F7FF),
-              surfaceTintColor: Colors.transparent,
-              elevation: 12,
-              shadowColor: Colors.black26,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: const Color(0xff0369A1).withOpacity(0.2),
-                  width: 1.2,
-                ),
-              ),
-              titleTextStyle: const TextStyle(
-                color: Color(0xff0F172A),
-                fontWeight: FontWeight.bold,
-                fontSize: 19,
-              ),
-              contentTextStyle: const TextStyle(
-                color: Color(0xFF334155),
-                fontSize: 14,
-              ),
-            ),
-            bottomSheetTheme: BottomSheetThemeData(
-              backgroundColor: const Color(0xffF0F7FF),
-              surfaceTintColor: Colors.transparent,
-              elevation: 16,
-              shape: RoundedRectangleBorder(
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                side: BorderSide(
-                  color: const Color(0xff0369A1).withOpacity(0.15),
-                  width: 1.2,
-                ),
-              ),
-            ),
-            datePickerTheme: DatePickerThemeData(
-              backgroundColor: Colors.white,
-              surfaceTintColor: Colors.transparent,
-              headerBackgroundColor: const Color(0xff0369A1),
-              headerForegroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: const Color(0xff0369A1).withOpacity(0.2),
-                  width: 1.2,
-                ),
-              ),
-            ),
-            timePickerTheme: TimePickerThemeData(
-              backgroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: const Color(0xff0369A1).withOpacity(0.2),
-                  width: 1.2,
-                ),
-              ),
-            ),
-            appBarTheme: const AppBarTheme(
-              centerTitle: false,
-              elevation: 0,
-              backgroundColor: Colors.white,
-              foregroundColor: Color(0xff0F172A),
-              iconTheme: IconThemeData(color: Color(0xff0F172A)),
-            ),
-            navigationBarTheme: const NavigationBarThemeData(
-              backgroundColor: Colors.white,
-              indicatorColor: Color(0xffE0F2FE),
-            ),
-            cardTheme: CardThemeData(
-              elevation: 2,
-              shadowColor: Colors.black12,
-              color: Colors.white,
-              margin: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(
-                  color: const Color(0xff0369A1).withOpacity(0.15),
-                  width: 1,
-                ),
-              ),
-            ),
-            inputDecorationTheme: InputDecorationTheme(
-              filled: true,
-              fillColor: const Color(0xffF8FAFC),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                  color: const Color(0xff0369A1).withOpacity(0.25),
-                ),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(
-                  color: Color(0xffCBD5E1),
-                ),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(
-                  color: Color(0xff0369A1),
-                  width: 1.8,
-                ),
-              ),
-            ),
-          ),
-          darkTheme: ThemeData(
-            useMaterial3: true,
-            brightness: Brightness.dark,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xff38BDF8),
-              brightness: Brightness.dark,
-              primary: const Color(0xff38BDF8),
-              secondary: const Color(0xff0EA5E9),
-              tertiary: const Color(0xff67E8F9),
-              surface: const Color(0xff1E293B),
-            ),
-            scaffoldBackgroundColor: const Color(0xff0F172A),
-            dialogBackgroundColor: const Color(0xff1E293B),
-            dialogTheme: DialogThemeData(
-              backgroundColor: const Color(0xff1E293B),
-              surfaceTintColor: Colors.transparent,
-              elevation: 16,
-              shadowColor: Colors.black54,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: const Color(0xff38BDF8).withOpacity(0.25),
-                  width: 1.2,
-                ),
-              ),
-              titleTextStyle: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 19,
-              ),
-              contentTextStyle: const TextStyle(
-                color: Color(0xFFE2E8F0),
-                fontSize: 14,
-              ),
-            ),
-            bottomSheetTheme: BottomSheetThemeData(
-              backgroundColor: const Color(0xff1E293B),
-              surfaceTintColor: Colors.transparent,
-              elevation: 16,
-              shape: RoundedRectangleBorder(
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                side: BorderSide(
-                  color: const Color(0xff38BDF8).withOpacity(0.2),
-                  width: 1.2,
-                ),
-              ),
-            ),
-            datePickerTheme: DatePickerThemeData(
-              backgroundColor: const Color(0xff1E293B),
-              surfaceTintColor: Colors.transparent,
-              headerBackgroundColor: const Color(0xff0369A1),
-              headerForegroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: const Color(0xff38BDF8).withOpacity(0.25),
-                  width: 1.2,
-                ),
-              ),
-            ),
-            timePickerTheme: TimePickerThemeData(
-              backgroundColor: const Color(0xff1E293B),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: const Color(0xff38BDF8).withOpacity(0.25),
-                  width: 1.2,
-                ),
-              ),
-            ),
-            appBarTheme: const AppBarTheme(
-              centerTitle: false,
-              elevation: 0,
-              backgroundColor: Color(0xff0F172A),
-              foregroundColor: Color(0xffF8FAFC),
-            ),
-            navigationBarTheme: const NavigationBarThemeData(
-              backgroundColor: Color(0xff0F172A),
-              indicatorColor: Color(0xff0369A1),
-            ),
-            cardTheme: CardThemeData(
-              elevation: 4,
-              shadowColor: Colors.black26,
-              color: const Color(0xff1E293B),
-              margin: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(
-                  color: const Color(0xff38BDF8).withOpacity(0.18),
-                  width: 1,
-                ),
-              ),
-            ),
-            inputDecorationTheme: InputDecorationTheme(
-              filled: true,
-              fillColor: const Color(0xff0F172A),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                  color: const Color(0xff38BDF8).withOpacity(0.25),
-                ),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(
-                  color: Color(0xff334155),
-                ),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(
-                  color: Color(0xff38BDF8),
-                  width: 1.8,
-                ),
-              ),
-            ),
-          ),
+          theme: ParlourTheme.light(),
+          darkTheme: ParlourTheme.dark(),
           home: const ParlourHome(),
         );
       },
@@ -571,6 +382,25 @@ class _ShopSettings {
     required this.greenApiUrl,
     required this.greenApiInstanceId,
     required this.greenApiToken,
+    this.shopTagline = 'Beauty & Wellness Studio',
+    this.logoPath = '',
+    this.billPrefix = 'BILL-',
+    this.billStartNumber = 1,
+    this.billFormatStyle = 'classic',
+    this.showShopPhoneOnBill = true,
+    this.showShopAddressOnBill = true,
+    this.showPaymentModeOnBill = true,
+    this.showBankDetailsOnBill = true,
+    this.showQrOnBill = true,
+    this.bankName = '',
+    this.bankAccountHolder = '',
+    this.bankAccountNumber = '',
+    this.bankIfsc = '',
+    this.upiId = '',
+    this.setupCompleted = false,
+    this.staffLoginEnabled = true,
+    this.ownerPin = '',
+    this.staffPin = '',
   });
 
   factory _ShopSettings.fromJson(
@@ -600,6 +430,36 @@ class _ShopSettings {
           fallback.greenApiInstanceId,
       greenApiToken:
           (json['greenApiToken'] as String?) ?? fallback.greenApiToken,
+      shopTagline: (json['shopTagline'] as String?) ?? fallback.shopTagline,
+      logoPath: (json['logoPath'] as String?) ?? fallback.logoPath,
+      billPrefix: (json['billPrefix'] as String?) ?? fallback.billPrefix,
+      billStartNumber: (json['billStartNumber'] as num?)?.toInt() ??
+          fallback.billStartNumber,
+      billFormatStyle:
+          (json['billFormatStyle'] as String?) ?? fallback.billFormatStyle,
+      showShopPhoneOnBill: (json['showShopPhoneOnBill'] as bool?) ??
+          fallback.showShopPhoneOnBill,
+      showShopAddressOnBill: (json['showShopAddressOnBill'] as bool?) ??
+          fallback.showShopAddressOnBill,
+      showPaymentModeOnBill: (json['showPaymentModeOnBill'] as bool?) ??
+          fallback.showPaymentModeOnBill,
+      showBankDetailsOnBill: (json['showBankDetailsOnBill'] as bool?) ??
+          fallback.showBankDetailsOnBill,
+      showQrOnBill:
+          (json['showQrOnBill'] as bool?) ?? fallback.showQrOnBill,
+      bankName: (json['bankName'] as String?) ?? fallback.bankName,
+      bankAccountHolder:
+          (json['bankAccountHolder'] as String?) ?? fallback.bankAccountHolder,
+      bankAccountNumber:
+          (json['bankAccountNumber'] as String?) ?? fallback.bankAccountNumber,
+      bankIfsc: (json['bankIfsc'] as String?) ?? fallback.bankIfsc,
+      upiId: (json['upiId'] as String?) ?? fallback.upiId,
+      setupCompleted:
+          (json['setupCompleted'] as bool?) ?? fallback.setupCompleted,
+      staffLoginEnabled:
+          (json['staffLoginEnabled'] as bool?) ?? fallback.staffLoginEnabled,
+      ownerPin: (json['ownerPin'] as String?) ?? fallback.ownerPin,
+      staffPin: (json['staffPin'] as String?) ?? fallback.staffPin,
     );
   }
 
@@ -620,6 +480,25 @@ class _ShopSettings {
       'greenApiUrl': greenApiUrl,
       'greenApiInstanceId': greenApiInstanceId,
       'greenApiToken': greenApiToken,
+      'shopTagline': shopTagline,
+      'logoPath': logoPath,
+      'billPrefix': billPrefix,
+      'billStartNumber': billStartNumber,
+      'billFormatStyle': billFormatStyle,
+      'showShopPhoneOnBill': showShopPhoneOnBill,
+      'showShopAddressOnBill': showShopAddressOnBill,
+      'showPaymentModeOnBill': showPaymentModeOnBill,
+      'showBankDetailsOnBill': showBankDetailsOnBill,
+      'showQrOnBill': showQrOnBill,
+      'bankName': bankName,
+      'bankAccountHolder': bankAccountHolder,
+      'bankAccountNumber': bankAccountNumber,
+      'bankIfsc': bankIfsc,
+      'upiId': upiId,
+      'setupCompleted': setupCompleted,
+      'staffLoginEnabled': staffLoginEnabled,
+      'ownerPin': ownerPin,
+      'staffPin': staffPin,
     };
   }
 
@@ -638,7 +517,28 @@ class _ShopSettings {
   final String greenApiUrl;
   final String greenApiInstanceId;
   final String greenApiToken;
+  final String shopTagline;
+  final String logoPath;
+  final String billPrefix;
+  final int billStartNumber;
+  final String billFormatStyle;
+  final bool showShopPhoneOnBill;
+  final bool showShopAddressOnBill;
+  final bool showPaymentModeOnBill;
+  final bool showBankDetailsOnBill;
+  final bool showQrOnBill;
+  final String bankName;
+  final String bankAccountHolder;
+  final String bankAccountNumber;
+  final String bankIfsc;
+  final String upiId;
+  final bool setupCompleted;
+  final bool staffLoginEnabled;
+  final String ownerPin;
+  final String staffPin;
 }
+
+typedef _UserRole = AppUserRole;
 
 class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
   static const _storageKey = 'parlour_home_state_v1';
@@ -652,6 +552,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
   final LocalAppStore _localStore = LocalAppStore();
 
   final List<Customer> _customers = [];
+  final Set<String> _deletedCustomerIds = {};
 
   final List<ParlourService> _services = [
     ParlourService('Eyebrow', 'Threading', 0, 10),
@@ -679,30 +580,73 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
   final List<BankAccount> _bankAccounts = [];
 
   int _tabIndex = 0;
-  String _parlourName = 'Nupur Beauty Parlour';
-  String _ownerName = 'Mummy';
+  String _parlourName = 'My Beauty Parlour';
+  String _ownerName = 'Owner';
   String _shopPhone = '';
   String _shopAddress = '';
+  String _shopTagline = 'Beauty & Wellness Studio';
+  String _logoPath = '';
   String _openingTime = '10:00 AM';
   String _closingTime = '8:00 PM';
   bool _bookingReminderEnabled = true;
   int _reminderMinutes = 0;
   bool _autoBackupEnabled = false;
   String _backupEmail = _defaultBackupEmail;
-  String _invoiceFooter = 'Thank you.';
+  String _invoiceFooter = 'Thank you! Visit again.';
   bool _darkModeEnabled = false;
   String _greenApiUrl = 'https://api.green-api.com';
-  String _greenApiInstanceId = '7107633059';
-  String _greenApiToken = '44c582a9853941b598beb75517967c3c2126378b0a7a443da9';
+  String _greenApiInstanceId = '';
+  String _greenApiToken = '';
+  String _billPrefix = 'BILL-';
+  int _billStartNumber = 1;
+  String _billFormatStyle = 'classic';
+  bool _showShopPhoneOnBill = true;
+  bool _showShopAddressOnBill = true;
+  bool _showPaymentModeOnBill = true;
+  bool _showBankDetailsOnBill = true;
+  bool _showQrOnBill = true;
+  String _bankName = '';
+  String _bankAccountHolder = '';
+  String _bankAccountNumber = '';
+  String _bankIfsc = '';
+  String _upiId = '';
+  bool _setupCompleted = false;
+  bool _staffLoginEnabled = true;
+  String _ownerPin = '';
+  String _staffPin = '';
+  String _devId = const String.fromEnvironment('DEV_ID', defaultValue: '');
+  String _devPassword = const String.fromEnvironment(
+    'DEV_PASSWORD',
+    defaultValue: '',
+  );
+  static const _devIdPrefsKey = 'parlour_pro_dev_id';
+  static const _devPassPrefsKey = 'parlour_pro_dev_password';
+  static const _authResetFlagKey = 'parlour_pro_auth_reset_v3';
+  bool _initialLoadDone = false;
+  _UserRole? _activeRole;
+  bool _openedOwnerFromDev = false;
+  bool _forceSetupFromLink = false;
+  String _setupLinkParlour = '';
+  String _setupLinkPhone = '';
+  String _setupLinkOwner = '';
+  String _setupLinkEmail = '';
+  int _staffTabIndex = 0;
+  CloudTrialStatus? _cloudTrialStatus;
+  bool _checkingTrial = false;
+  bool _setupDialogShown = false;
   bool _restorePromptShown = false;
   Timer? _greenApiNotificationTimer;
+  Timer? _cloudSyncRetryTimer;
   bool _checkingGreenApiNotifications = false;
+  final OfflineSyncCoordinator _syncCoordinator = OfflineSyncCoordinator();
 
   _ShopSettings get _shopSettings => _ShopSettings(
         parlourName: _parlourName,
         ownerName: _ownerName,
         shopPhone: _shopPhone,
         shopAddress: _shopAddress,
+        shopTagline: _shopTagline,
+        logoPath: _logoPath,
         openingTime: _openingTime,
         closingTime: _closingTime,
         bookingReminderEnabled: _bookingReminderEnabled,
@@ -714,6 +658,23 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
         greenApiUrl: _greenApiUrl,
         greenApiInstanceId: _greenApiInstanceId,
         greenApiToken: _greenApiToken,
+        billPrefix: _billPrefix,
+        billStartNumber: _billStartNumber,
+        billFormatStyle: _billFormatStyle,
+        showShopPhoneOnBill: _showShopPhoneOnBill,
+        showShopAddressOnBill: _showShopAddressOnBill,
+        showPaymentModeOnBill: _showPaymentModeOnBill,
+        showBankDetailsOnBill: _showBankDetailsOnBill,
+        showQrOnBill: _showQrOnBill,
+        bankName: _bankName,
+        bankAccountHolder: _bankAccountHolder,
+        bankAccountNumber: _bankAccountNumber,
+        bankIfsc: _bankIfsc,
+        upiId: _upiId,
+        setupCompleted: _setupCompleted,
+        staffLoginEnabled: _staffLoginEnabled,
+        ownerPin: _ownerPin,
+        staffPin: _staffPin,
       );
 
   void _applyShopSettings(_ShopSettings settings) {
@@ -721,6 +682,8 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     _ownerName = settings.ownerName;
     _shopPhone = settings.shopPhone;
     _shopAddress = settings.shopAddress;
+    _shopTagline = settings.shopTagline;
+    _logoPath = settings.logoPath;
     _openingTime = settings.openingTime;
     _closingTime = settings.closingTime;
     _bookingReminderEnabled = settings.bookingReminderEnabled;
@@ -734,12 +697,29 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     _greenApiUrl = settings.greenApiUrl.trim().isEmpty
         ? 'https://api.green-api.com'
         : settings.greenApiUrl.trim();
-    _greenApiInstanceId = settings.greenApiInstanceId.trim().isEmpty
-        ? '7107633059'
-        : settings.greenApiInstanceId.trim();
-    _greenApiToken = settings.greenApiToken.trim().isEmpty
-        ? '44c582a9853941b598beb75517967c3c2126378b0a7a443da9'
-        : settings.greenApiToken.trim();
+    _greenApiInstanceId = settings.greenApiInstanceId.trim();
+    _greenApiToken = settings.greenApiToken.trim();
+    _billPrefix = settings.billPrefix;
+    _billStartNumber = settings.billStartNumber < 1 ? 1 : settings.billStartNumber;
+    _billFormatStyle = settings.billFormatStyle;
+    _showShopPhoneOnBill = settings.showShopPhoneOnBill;
+    _showShopAddressOnBill = settings.showShopAddressOnBill;
+    _showPaymentModeOnBill = settings.showPaymentModeOnBill;
+    _showBankDetailsOnBill = settings.showBankDetailsOnBill;
+    _showQrOnBill = settings.showQrOnBill;
+    _bankName = settings.bankName;
+    _bankAccountHolder = settings.bankAccountHolder;
+    _bankAccountNumber = settings.bankAccountNumber;
+    _bankIfsc = settings.bankIfsc;
+    _upiId = settings.upiId;
+    _setupCompleted = settings.setupCompleted;
+    _staffLoginEnabled = settings.staffLoginEnabled;
+    _ownerPin = settings.ownerPin.trim();
+    _staffPin = settings.staffPin.trim();
+    if (!_staffLoginEnabled &&
+        resolveLoginRoleFromUrl() != _UserRole.developer) {
+      _activeRole = _UserRole.owner;
+    }
     appThemeMode.value =
         settings.darkModeEnabled ? ThemeMode.dark : ThemeMode.light;
   }
@@ -748,23 +728,231 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadDeveloperCredentials());
+    unawaited(_restoreJwtSession());
+    unawaited(_handleIncomingSetupLink());
+    unawaited(_syncCoordinator.loadFromPrefs().then((_) {
+      if (mounted) setState(() {});
+      if (_syncCoordinator.pendingSync) {
+        unawaited(_tryAutoCloudBackup());
+      }
+    }));
     _loadSavedState();
     _greenApiNotificationTimer = Timer.periodic(
       const Duration(seconds: 20),
       (_) => unawaited(_checkGreenApiNotifications()),
     );
+    _cloudSyncRetryTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) {
+        if (_syncCoordinator.pendingSync && !_syncCoordinator.isSyncing) {
+          unawaited(_tryAutoCloudBackup());
+        }
+      },
+    );
+  }
+
+  void _openPersonalProfile() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PersonalProfileScreen(
+          onLogout: () {
+            CloudTrialService.clearAdminSession();
+            setState(() => _activeRole = null);
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleIncomingSetupLink() async {
+    if (!kIsWeb) return;
+    final params = Uri.base.queryParameters;
+    final isSetup = params['setup'] == '1';
+    final fullUrl = Uri.base.toString();
+    var isEmailLink = false;
+    try {
+      isEmailLink = FirebaseAuth.instance.isSignInWithEmailLink(fullUrl);
+    } catch (_) {}
+    if (!isSetup && !isEmailLink) return;
+
+    final email = (params['email'] ?? '').trim();
+    if (isEmailLink && email.isNotEmpty) {
+      try {
+        await FirebaseAuth.instance.signInWithEmailLink(
+          email: email,
+          emailLink: fullUrl,
+        );
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _forceSetupFromLink = true;
+      _setupLinkParlour = (params['parlour'] ?? '').trim();
+      _setupLinkPhone = (params['phone'] ?? '').trim();
+      _setupLinkOwner = (params['owner'] ?? '').trim();
+      _setupLinkEmail = email;
+    });
+  }
+
+  Future<void> _showDownloadAppDialog() async {
+    const installPageUrl = 'https://parlour-management-app.web.app/android.html';
+    const apkReleasesUrl =
+        'https://github.com/jashgodhasara/parlour_management_app/releases';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.install_mobile_outlined, color: Color(0xFF5B21B6)),
+            SizedBox(width: 8),
+            Expanded(child: Text('Download / Install App')),
+          ],
+        ),
+        content: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Install Parlour Pro on Mobile & Desktop (Offline + Cloud Sync):',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            SizedBox(height: 10),
+            Text(
+              '• Android (Chrome): Menu (⋮) → "Install app" / "Add to Home screen"\n'
+              '• Desktop (Chrome / Edge): Click the Install icon in the address bar\n'
+              '• iPhone (Safari): Share → "Add to Home Screen"',
+              style: TextStyle(fontSize: 13, height: 1.5),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await launchUrl(
+                Uri.parse(apkReleasesUrl),
+                mode: LaunchMode.externalApplication,
+              );
+            },
+            icon: const Icon(Icons.android, size: 16),
+            label: const Text('Android APK'),
+          ),
+          FilledButton.icon(
+            onPressed: () async {
+              await launchUrl(
+                Uri.parse(installPageUrl),
+                mode: LaunchMode.externalApplication,
+              );
+            },
+            icon: const Icon(Icons.download_rounded, size: 16),
+            label: const Text('Install Guide'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showPostSetupDownloadDialog({
+    required String parlourName,
+    required String email,
+  }) async {
+    const webUrl = 'https://parlour-management-app.web.app';
+    const androidUrl = 'https://parlour-management-app.web.app/android.html';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.check_circle, color: Colors.green),
+            SizedBox(width: 8),
+            Expanded(child: Text('Setup Complete — Download App')),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Welcome to Parlour Management App ($parlourName)!',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '1. Web App (Mobile & Desktop): Chrome menu -> "Install App" / "Add to Home Screen".\n2. Android App: Download directly from the Android App page.',
+              style: TextStyle(fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          if (email.contains('@'))
+            OutlinedButton.icon(
+              onPressed: () async {
+                final mailUri = EmailInviteService.buildComposeEmailUri(
+                  to: email,
+                  subject: 'Download Parlour Management App — $parlourName',
+                  body:
+                      'Welcome to Parlour Management App!\n\nWeb App (Mobile & Desktop): $webUrl\nAndroid App Download: $androidUrl',
+                );
+                await launchUrl(mailUri, mode: LaunchMode.externalApplication);
+              },
+              icon: const Icon(Icons.email_outlined, size: 16),
+              label: const Text('Email Download Link'),
+            ),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await launchUrl(
+                Uri.parse(androidUrl),
+                mode: LaunchMode.externalApplication,
+              );
+            },
+            icon: const Icon(Icons.android_rounded, size: 16),
+            label: const Text('Download Android App'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Open Web App'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _restoreJwtSession() async {
+    final session = await CloudTrialService.restoreJwtSession();
+    if (!mounted || session == null) return;
+    if (_activeRole != null) return;
+    final role = switch (session.roleName) {
+      'developer' => _UserRole.developer,
+      'staff' => _UserRole.staff,
+      _ => _UserRole.owner,
+    };
+    final routeRole = resolveLoginRoleFromUrl();
+    if (routeRole != null && routeRole != role) return;
+    setState(() {
+      _activeRole = role;
+    });
+    unawaited(_pullCloudSyncIfNeeded());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _greenApiNotificationTimer?.cancel();
+    _cloudSyncRetryTimer?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_syncCoordinator.pendingSync) {
+        unawaited(_tryAutoCloudBackup());
+      }
       unawaited(_tryScheduledDailyGoogleBackup());
       unawaited(_checkGreenApiNotifications());
       unawaited(scheduleDailySummaryNotification(_appointments));
@@ -777,11 +965,445 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _loadDeveloperCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedId = prefs.getString(_devIdPrefsKey)?.trim();
+    final savedPass = prefs.getString(_devPassPrefsKey)?.trim();
+    if (!mounted) return;
+    setState(() {
+      if (savedId != null && savedId.isNotEmpty) _devId = savedId;
+      if (savedPass != null && savedPass.isNotEmpty) _devPassword = savedPass;
+    });
+  }
+
+  Future<void> _resetOwnerPin(String newPin) async {
+    setState(() {
+      _ownerPin = newPin.trim();
+      _staffLoginEnabled = true;
+    });
+    await _saveState();
+  }
+
+  Future<String> _saveBackupToCloud() async {
+    final deviceId = await CloudTrialService.getOrCreateDeviceId();
+    final safePayload = BackupExportService.stripSensitiveDefaults(_backupPayload());
+    final jsonStr = jsonEncode(safePayload);
+    await CloudTrialService.uploadCloudBackup(
+      payloadJson: jsonStr,
+      customDeviceId: deviceId,
+    );
+    return 'Cloud backup saved! Device ID: $deviceId';
+  }
+
+  Future<String> _restoreBackupFromCloud() async {
+    final currentId = await CloudTrialService.getOrCreateDeviceId();
+    if (!mounted) return 'Cancelled.';
+    final idCtrl = TextEditingController(text: currentId);
+    final enteredId = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restore from Cloud Backup'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Enter the Device ID whose backup you want to restore (keep default for this device):',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: idCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Device ID',
+                prefixIcon: Icon(Icons.devices_outlined),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, idCtrl.text.trim()),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    idCtrl.dispose();
+    if (enteredId == null || enteredId.isEmpty) {
+      return 'Cloud restore cancelled.';
+    }
+    final raw = await CloudTrialService.fetchCloudBackup(
+      customDeviceId: enteredId,
+    );
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      throw StateError('Invalid cloud backup data.');
+    }
+    _applyBackupData(Map<String, dynamic>.from(decoded));
+    await _saveState();
+    return 'Data restored from Cloud ($enteredId)!';
+  }
+
+  Future<void> _updateDeveloperCredentials(String newId, String newPass) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_devIdPrefsKey, newId.trim());
+    await prefs.setString(_devPassPrefsKey, newPass.trim());
+    if (!mounted) return;
+    setState(() {
+      _devId = newId.trim();
+      _devPassword = newPass.trim();
+    });
+  }
+
+  Future<void> _shareDeveloperFullBackup(
+    List<CloudParlourRecord> cloudRecords,
+  ) async {
+    final timestamp = DateTime.now()
+        .toIso8601String()
+        .replaceAll(':', '-')
+        .replaceAll('.', '-');
+    final fileName = 'parlour_pro_developer_full_backup_$timestamp.json';
+    final payload = {
+      'exportedAt': DateTime.now().toIso8601String(),
+      'exportedBy': _devId,
+      'totalCloudParlours': cloudRecords.length,
+      'cloudParlours': cloudRecords.map((r) => r.toJson()).toList(),
+      'thisDeviceBackup': _backupPayload(),
+    };
+    final bytes = utf8.encode(jsonEncode(payload));
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [
+          XFile.fromData(
+            bytes,
+            mimeType: 'application/json',
+            name: fileName,
+          ),
+        ],
+        fileNameOverrides: [fileName],
+        subject: 'Parlour Pro Developer Full Backup',
+        text: 'Complete cloud + local backup exported from Developer Panel.',
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb) {
+      final parsedRoute = RouteGuard.parse(
+        path: Uri.base.path,
+        fragment: Uri.base.fragment,
+      );
+      if (parsedRoute.entrance == AppEntrance.publicBooking &&
+          (parsedRoute.parlourId?.isNotEmpty ?? false)) {
+        return PublicBookingScreen(parlourId: parsedRoute.parlourId!);
+      }
+    }
+    if (_activeRole == _UserRole.developer) {
+      return DeveloperPanelScreen(
+        currentParlourName: _parlourName,
+        currentOwnerName: _ownerName,
+        currentPhone: _shopPhone,
+        devId: _devId,
+        devPassword: _devPassword,
+        adminPassword: _ownerPin,
+        userPassword: _staffPin,
+        onUpdateCredentials: _updateDeveloperCredentials,
+        onResetAdminPassword: (newPass) async {
+          setState(() => _ownerPin = newPass.trim());
+          await _saveState();
+        },
+        onResetUserPassword: (newPass) async {
+          setState(() => _staffPin = newPass.trim());
+          await _saveState();
+        },
+        onExportFullBackup: _shareDeveloperFullBackup,
+        onOpenOwnerApp: () {
+          setState(() {
+            _openedOwnerFromDev = true;
+            _activeRole = _UserRole.owner;
+            _tabIndex = 0;
+          });
+        },
+        onOpenStaffApp: () {
+          setState(() {
+            _openedOwnerFromDev = true;
+            _activeRole = _UserRole.staff;
+            _staffTabIndex = 0;
+          });
+        },
+        onDirectLoginClient: (record) async {
+          try {
+            final raw = await CloudTrialService.fetchCloudBackup(
+              customDeviceId: record.id,
+            );
+            final decoded = jsonDecode(raw);
+            if (decoded is Map) {
+              _applyBackupData(Map<String, dynamic>.from(decoded));
+              await _saveState();
+            }
+          } catch (_) {
+            // Open app even if client has no cloud backup yet
+          }
+          if (!mounted) return;
+          setState(() {
+            _activeRole = _UserRole.owner;
+            _tabIndex = 0;
+          });
+        },
+        onLogout: () {
+          CloudTrialService.clearAdminSession();
+          setState(() => _activeRole = null);
+        },
+      );
+    }
+
+    if (_cloudTrialStatus != null && _cloudTrialStatus!.isLocked) {
+      return TrialLockedScreen(
+        parlourName: _parlourName,
+        status: _cloudTrialStatus!,
+        isChecking: _checkingTrial,
+        onRecheck: _syncCloudTrialStatus,
+      );
+    }
+
+    if (!_initialLoadDone) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final urlRole = resolveLoginRoleFromUrl();
+    if ((_forceSetupFromLink || (!_setupCompleted && _activeRole == null)) &&
+        urlRole != _UserRole.developer) {
+      return SetupParlourPinScreen(
+        initialParlourName: _setupLinkParlour.isNotEmpty
+            ? _setupLinkParlour
+            : _parlourName,
+        initialPhone: _setupLinkPhone.isNotEmpty
+            ? _setupLinkPhone
+            : _shopPhone,
+        onComplete: ({
+          required String parlourName,
+          required String phone,
+          required String ownerPin,
+          required String staffPin,
+        }) async {
+          setState(() {
+            _parlourName = parlourName;
+            _shopPhone = phone;
+            if (_setupLinkOwner.isNotEmpty) {
+              _ownerName = _setupLinkOwner;
+            }
+            _ownerPin = ownerPin;
+            _staffPin = staffPin;
+            _setupCompleted = true;
+            _forceSetupFromLink = false;
+            _staffLoginEnabled = true;
+            _activeRole = _UserRole.owner;
+            _tabIndex = 0;
+          });
+          await _saveState();
+          final targetEmail = _setupLinkEmail.isNotEmpty
+              ? _setupLinkEmail
+              : _backupEmail.trim();
+          if (targetEmail.contains('@')) {
+            unawaited(EmailInviteService.sendAppDownloadLinkEmail(
+              email: targetEmail,
+              parlourName: parlourName,
+            ));
+          }
+          if (mounted) {
+            unawaited(_showPostSetupDownloadDialog(
+              parlourName: parlourName,
+              email: targetEmail,
+            ));
+          }
+        },
+        onSkipToLogin: () => setState(() {
+          _setupCompleted = true;
+          _forceSetupFromLink = false;
+        }),
+      );
+    }
+
+    final forceDevLogin =
+        urlRole == _UserRole.developer && !_openedOwnerFromDev;
+    if ((_staffLoginEnabled && _activeRole == null) || forceDevLogin) {
+      return LoginScreen(
+        forcedRole: urlRole,
+        parlourName: _parlourName,
+        logoPath: _logoPath,
+        adminPassword: _ownerPin,
+        userPassword: _staffPin,
+        devId: _devId,
+        devPassword: _devPassword,
+        onResetAdminPassword: _resetOwnerPin,
+        onLogin: (role) {
+          setState(() {
+            _activeRole = role;
+            _tabIndex = 0;
+            _staffTabIndex = 0;
+          });
+          unawaited(_pullCloudSyncIfNeeded());
+        },
+      );
+    }
+
+    if (_staffLoginEnabled && _activeRole == _UserRole.staff) {
+      final staffPages = [
+        _BillingPage(
+          bills: _bills,
+          onAddBill: _addBill,
+          onEditBill: _editBill,
+          onDeleteBill: _deleteBill,
+          onShareBill: _shareBillPdfToClientWhatsApp,
+          onExportBill: _exportBillPdf,
+          onPrintBill: _printBillPdf,
+          isStaffMode: true,
+        ),
+        _CustomersPage(
+          customers: _customers,
+          bills: _bills,
+          onAddCustomer: _addCustomer,
+          onImportCustomers: _importCustomersFromExcel,
+          onImportPhoneContacts: _importCustomersFromPhoneContacts,
+          onEditCustomer: _editCustomer,
+          onDeleteCustomer: _deleteCustomer,
+          onDeleteAllCustomers: () {},
+          onDeleteMultiple: (_) {},
+          onUpdateCustomer: _updateCustomer,
+          onAddBill: (customer) => _addBill(forCustomer: customer),
+          isStaffMode: true,
+        ),
+      ];
+
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final isDesktop = constraints.maxWidth >= 860;
+          final isWide = constraints.maxWidth >= 1140;
+          final bodyContent = Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1120),
+              child: staffPages[_staffTabIndex],
+            ),
+          );
+
+          return Scaffold(
+            appBar: AppBar(
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      _parlourName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xff18181B).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text(
+                      'Staff Mode',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xff18181B),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                const Padding(
+                  padding: EdgeInsets.only(right: 6),
+                  child: Center(child: ThemeToggleButton(compact: true)),
+                ),
+                IconButton(
+                  tooltip: 'My Personal Profile',
+                  icon: const Icon(Icons.account_circle_outlined),
+                  onPressed: _openPersonalProfile,
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    CloudTrialService.clearAdminSession();
+                    setState(() => _activeRole = null);
+                  },
+                  icon: const Icon(Icons.logout_rounded, size: 18),
+                  label: const Text('Logout'),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ),
+            body: SafeArea(
+              child: isDesktop
+                  ? Row(
+                      children: [
+                        NavigationRail(
+                          extended: isWide,
+                          selectedIndex: _staffTabIndex,
+                          onDestinationSelected: (index) =>
+                              setState(() => _staffTabIndex = index),
+                          destinations: const [
+                            NavigationRailDestination(
+                              icon: Icon(Icons.receipt_long_outlined),
+                              selectedIcon: Icon(Icons.receipt_long),
+                              label: Text('Bills'),
+                            ),
+                            NavigationRailDestination(
+                              icon: Icon(Icons.people_outline),
+                              selectedIcon: Icon(Icons.people),
+                              label: Text('Clients'),
+                            ),
+                          ],
+                        ),
+                        const VerticalDivider(width: 1),
+                        Expanded(child: bodyContent),
+                      ],
+                    )
+                  : bodyContent,
+            ),
+            bottomNavigationBar: isDesktop
+                ? null
+                : NavigationBar(
+                    selectedIndex: _staffTabIndex,
+                    onDestinationSelected: (index) =>
+                        setState(() => _staffTabIndex = index),
+                    destinations: const [
+                      NavigationDestination(
+                        icon: Icon(Icons.receipt_long_outlined),
+                        selectedIcon: Icon(Icons.receipt_long),
+                        label: 'Bills',
+                      ),
+                      NavigationDestination(
+                        icon: Icon(Icons.people_outline),
+                        selectedIcon: Icon(Icons.people),
+                        label: 'Clients',
+                      ),
+                    ],
+                  ),
+          );
+        },
+      );
+    }
+
     final pages = [
       _DashboardPage(
         parlourName: _parlourName,
+        shopTagline: _shopTagline,
+        logoPath: _logoPath,
         bills: _bills,
         purchases: _purchases,
         investments: _investments,
@@ -843,6 +1465,21 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
           },
           onUpdateCustomer: _updateCustomer,
           onAddBill: (customer) => _addBill(forCustomer: customer)),
+      _AppointmentsPage(
+        appointments: _appointments,
+        onAddAppointment: _addAppointment,
+        onAddAppointmentForDate: (date) => _addAppointment(initialDate: date),
+        onOpenOnlineBookings: _openOnlineBookingsScreen,
+        onAddConfirmedOnlineBooking: _addConfirmedOnlineBooking,
+        parlourName: _parlourName,
+        shopPhone: _shopPhone,
+        shopAddress: _shopAddress,
+        onEditAppointment: _editAppointment,
+        onConfirmAppointment: _confirmAppointment,
+        onMarkArrived: _markAppointmentArrived,
+        onDeleteAppointment: _deleteAppointment,
+        onWhatsAppAppointment: _openAppointmentWhatsApp,
+      ),
       _BillingPage(
         bills: _bills,
         onAddBill: _addBill,
@@ -850,6 +1487,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
         onDeleteBill: _deleteBill,
         onShareBill: _shareBillPdfToClientWhatsApp,
         onExportBill: _exportBillPdf,
+        onPrintBill: _printBillPdf,
       ),
       _ServicesPage(
           services: _services,
@@ -886,53 +1524,219 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
         onRestore: _restoreFromGoogleDrive,
         onShareLocalBackup: _shareLocalBackup,
         onImportLocalBackup: _importLocalBackup,
+        onCloudBackup: _saveBackupToCloud,
+        onCloudRestore: _restoreBackupFromCloud,
         onCleanPhoneFromNotes: _cleanPhoneFromNotes,
+        onDownloadApp: _showDownloadAppDialog,
+        onLogout: () {
+          CloudTrialService.clearAdminSession();
+          setState(() {
+            if (_ownerPin.trim().isNotEmpty) {
+              _staffLoginEnabled = true;
+            }
+            _activeRole = null;
+          });
+        },
       ),
     ];
 
-    return Scaffold(
-      body: SafeArea(child: pages[_tabIndex]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (index) => setState(() => _tabIndex = index),
-        elevation: 20,
-        shadowColor: Colors.black26,
-        backgroundColor: Theme.of(context).navigationBarTheme.backgroundColor,
-        indicatorColor: Theme.of(context).colorScheme.primary.withOpacity(0.18),
-        labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
-        destinations: const [
-          NavigationDestination(
-              icon: Icon(Icons.home_outlined),
-              selectedIcon: Icon(Icons.home),
-              label: 'Home'),
-          NavigationDestination(
-              icon: Icon(Icons.people_outline),
-              selectedIcon: Icon(Icons.people),
-              label: 'Clients'),
-          NavigationDestination(
-              icon: Icon(Icons.receipt_long_outlined),
-              selectedIcon: Icon(Icons.receipt_long),
-              label: 'Bills'),
-          NavigationDestination(
-              icon: Icon(Icons.content_cut), label: 'Services'),
-          NavigationDestination(
-              icon: Icon(Icons.shopping_bag_outlined),
-              selectedIcon: Icon(Icons.shopping_bag),
-              label: 'Purchases'),
-          NavigationDestination(
-              icon: Icon(Icons.account_balance_wallet_outlined),
-              selectedIcon: Icon(Icons.account_balance_wallet),
-              label: 'Invest'),
-          NavigationDestination(
-              icon: Icon(Icons.bar_chart_outlined),
-              selectedIcon: Icon(Icons.bar_chart),
-              label: 'Reports'),
-          NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Settings'),
-        ],
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isDesktop = constraints.maxWidth >= 860;
+        final isWide = constraints.maxWidth >= 1160;
+        final primary = Theme.of(context).colorScheme.primary;
+        final bodyContent = Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1120),
+            child: pages[_tabIndex],
+          ),
+        );
+
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(_parlourName),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Center(child: _buildSyncStatusChip()),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(right: 6),
+                child: Center(child: ThemeToggleButton(compact: true)),
+              ),
+              IconButton(
+                tooltip: 'Download App',
+                icon: const Icon(Icons.download_for_offline_outlined),
+                onPressed: _showDownloadAppDialog,
+              ),
+              TextButton.icon(
+                onPressed: _openPersonalProfile,
+                icon: const Icon(Icons.account_circle_outlined, size: 20),
+                label: const Text('My Profile'),
+              ),
+              IconButton(
+                tooltip: 'Logout',
+                icon: const Icon(Icons.logout_rounded),
+                onPressed: () {
+                  CloudTrialService.clearAdminSession();
+                  setState(() => _activeRole = null);
+                },
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
+          body: SafeArea(
+            child: isDesktop
+                ? Row(
+                    children: [
+                      Container(
+                        decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .navigationBarTheme
+                              .backgroundColor,
+                          border: Border(
+                            right: BorderSide(
+                              color: Colors.grey.withOpacity(0.18),
+                            ),
+                          ),
+                        ),
+                        child: NavigationRail(
+                          extended: isWide,
+                          minExtendedWidth: 215,
+                          backgroundColor: Colors.transparent,
+                          indicatorColor: primary.withOpacity(0.14),
+                          selectedIndex: _tabIndex,
+                          onDestinationSelected: (index) =>
+                              setState(() => _tabIndex = index),
+                          leading: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
+                            child: isWide
+                                ? Row(
+                                    children: [
+                                      CircleAvatar(
+                                        radius: 18,
+                                        backgroundColor:
+                                            primary.withOpacity(0.12),
+                                        child: Icon(Icons.spa_rounded,
+                                            color: primary, size: 19),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          _parlourName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : CircleAvatar(
+                                    radius: 18,
+                                    backgroundColor: primary.withOpacity(0.12),
+                                    child: Icon(Icons.spa_rounded,
+                                        color: primary, size: 19),
+                                  ),
+                          ),
+                          destinations: const [
+                            NavigationRailDestination(
+                                icon: Icon(Icons.home_outlined),
+                                selectedIcon: Icon(Icons.home),
+                                label: Text('Home')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.people_outline),
+                                selectedIcon: Icon(Icons.people),
+                                label: Text('Clients')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.calendar_month_outlined),
+                                selectedIcon: Icon(Icons.calendar_month),
+                                label: Text('Bookings')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.receipt_long_outlined),
+                                selectedIcon: Icon(Icons.receipt_long),
+                                label: Text('Bills')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.content_cut),
+                                label: Text('Services')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.shopping_bag_outlined),
+                                selectedIcon: Icon(Icons.shopping_bag),
+                                label: Text('Purchases')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.account_balance_wallet_outlined),
+                                selectedIcon: Icon(Icons.account_balance_wallet),
+                                label: Text('Invest')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.bar_chart_outlined),
+                                selectedIcon: Icon(Icons.bar_chart),
+                                label: Text('Reports')),
+                            NavigationRailDestination(
+                                icon: Icon(Icons.settings_outlined),
+                                selectedIcon: Icon(Icons.settings),
+                                label: Text('Settings')),
+                          ],
+                        ),
+                      ),
+                      Expanded(child: bodyContent),
+                    ],
+                  )
+                : bodyContent,
+          ),
+          bottomNavigationBar: isDesktop
+              ? null
+              : NavigationBar(
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: (index) =>
+                      setState(() => _tabIndex = index),
+                  elevation: 20,
+                  shadowColor: Colors.black26,
+                  backgroundColor:
+                      Theme.of(context).navigationBarTheme.backgroundColor,
+                  indicatorColor: primary.withOpacity(0.18),
+                  labelBehavior:
+                      NavigationDestinationLabelBehavior.onlyShowSelected,
+                  destinations: const [
+                    NavigationDestination(
+                        icon: Icon(Icons.home_outlined),
+                        selectedIcon: Icon(Icons.home),
+                        label: 'Home'),
+                    NavigationDestination(
+                        icon: Icon(Icons.people_outline),
+                        selectedIcon: Icon(Icons.people),
+                        label: 'Clients'),
+                    NavigationDestination(
+                        icon: Icon(Icons.calendar_month_outlined),
+                        selectedIcon: Icon(Icons.calendar_month),
+                        label: 'Bookings'),
+                    NavigationDestination(
+                        icon: Icon(Icons.receipt_long_outlined),
+                        selectedIcon: Icon(Icons.receipt_long),
+                        label: 'Bills'),
+                    NavigationDestination(
+                        icon: Icon(Icons.content_cut), label: 'Services'),
+                    NavigationDestination(
+                        icon: Icon(Icons.shopping_bag_outlined),
+                        selectedIcon: Icon(Icons.shopping_bag),
+                        label: 'Purchases'),
+                    NavigationDestination(
+                        icon: Icon(Icons.account_balance_wallet_outlined),
+                        selectedIcon: Icon(Icons.account_balance_wallet),
+                        label: 'Invest'),
+                    NavigationDestination(
+                        icon: Icon(Icons.bar_chart_outlined),
+                        selectedIcon: Icon(Icons.bar_chart),
+                        label: 'Reports'),
+                    NavigationDestination(
+                        icon: Icon(Icons.settings_outlined),
+                        selectedIcon: Icon(Icons.settings),
+                        label: 'Settings'),
+                  ],
+                ),
+        );
+      },
     );
   }
 
@@ -959,6 +1763,18 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
       builder: (context) => const _CustomerDialog(),
     );
     if (result == null) return;
+    final normPhone = _normalizePhone(result.phone);
+    if (normPhone.isNotEmpty) {
+      final existingIdx = _customers.indexWhere(
+        (c) => _normalizePhone(c.phone) == normPhone,
+      );
+      if (existingIdx != -1) {
+        _showMessage(
+          'Customer with this phone already exists (${_customers[existingIdx].name}).',
+        );
+        return;
+      }
+    }
     setState(() => _customers.add(result));
     await _saveState();
   }
@@ -1163,7 +1979,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
 
     final headerIndex = bestHeaderIndex ?? _findCustomerHeaderRow(rows);
     final columns = headerIndex == null
-        ? const _CustomerImportColumns(
+        ? const CustomerImportColumns(
             name: 0, phone: 1, note: 2, referredBy: 3)
         : _columnsFromHeader(rows[headerIndex]);
     final startRow = headerIndex == null ? 0 : headerIndex + 1;
@@ -1254,8 +2070,8 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     return null;
   }
 
-  _CustomerImportColumns _columnsFromHeader(List<xlsx.Data?> headerRow) {
-    var columns = const _CustomerImportColumns(
+  CustomerImportColumns _columnsFromHeader(List<xlsx.Data?> headerRow) {
+    var columns = const CustomerImportColumns(
       name: 0,
       phone: 1,
       note: 2,
@@ -1309,7 +2125,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     // Safety: if note/referredBy default columns collide with phone,
     // push them to a safe out-of-bounds index so they read as empty.
     final totalCols = headerRow.length;
-    final safeEmpty = totalCols + 10; // guaranteed out-of-bounds → empty string
+    final safeEmpty = totalCols + 10; // guaranteed out-of-bounds â†’ empty string
     if (columns.note == columns.phone || columns.note == columns.name) {
       columns = columns.copyWith(note: safeEmpty);
     }
@@ -1412,6 +2228,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
 
   Future<void> _deleteCustomer(Customer customer,
       {bool skipConfirmation = false}) async {
+    if (!RolePolicy.canDeleteCustomers(_activeRole)) return;
     if (!skipConfirmation) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -1664,6 +2481,46 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     );
     if (result == null) return;
 
+    final newStart = result.time.hour * 60 + result.time.minute;
+    final overlapping = _appointments.where((a) {
+      if (a.status.trim().toLowerCase() == 'cancelled') return false;
+      if (a.date.year != result.date.year ||
+          a.date.month != result.date.month ||
+          a.date.day != result.date.day) {
+        return false;
+      }
+      final existingStart = a.time.hour * 60 + a.time.minute;
+      return BookingSlotPolicy.rangesOverlap(
+        startA: newStart,
+        durationA: 30,
+        startB: existingStart,
+        durationB: 30,
+      );
+    }).toList();
+
+    if (overlapping.isNotEmpty && mounted) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Slot Overlap Warning'),
+          content: Text(
+            '${overlapping.first.customerName} already has an appointment near ${result.time.format(ctx)}. Book this slot anyway?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Book Anyway'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true) return;
+    }
+
     setState(() => _appointments.add(result));
     await _saveState();
 
@@ -1677,17 +2534,71 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     );
     unawaited(scheduleDailySummaryNotification(_appointments));
 
-    // Auto-send WhatsApp poll if customer has a phone number
+    if (customer.phone.trim().isNotEmpty) {
+      final dateStr =
+          '${result.date.day.toString().padLeft(2, '0')}/${result.date.month.toString().padLeft(2, '0')}/${result.date.year}';
+      final timeStr =
+          '${result.time.hourOfPeriod == 0 ? 12 : result.time.hourOfPeriod}:${result.time.minute.toString().padLeft(2, '0')} ${result.time.period == DayPeriod.am ? 'AM' : 'PM'}';
+      unawaited(WhatsappWebhookService.sendBookingStatusWebhook(
+        bookingId:
+            'appt_${result.date.millisecondsSinceEpoch}_${result.customerName.hashCode.abs()}',
+        clientName: result.customerName,
+        clientPhone: customer.phone.trim(),
+        parlourName: _parlourName,
+        bookingDate: dateStr,
+        bookingTime: timeStr,
+        serviceName: result.serviceName,
+        isConfirmed: true,
+      ));
+    }
+
+    // Auto-send WhatsApp poll if Green API is configured, else offer 1-tap WhatsApp
     if (_hasGreenApiSettings && customer.phone.trim().isNotEmpty) {
       await _sendGreenApiConfirmationPoll(result, customer.phone.trim());
+    } else if (customer.phone.trim().isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Booking saved for ${result.customerName}!'),
+          action: SnackBarAction(
+            label: 'Send WhatsApp',
+            onPressed: () => unawaited(_openAppointmentWhatsApp(result)),
+          ),
+        ),
+      );
     } else if (customer.phone.trim().isEmpty && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('No phone number — WhatsApp poll not sent'),
-          backgroundColor: Colors.orange,
+          content: Text('Booking saved (add customer phone for WhatsApp).'),
         ),
       );
     }
+  }
+
+  Future<void> _openAppointmentWhatsApp(Appointment appointment) async {
+    final customer = _customers.firstWhere(
+      (c) => c.name == appointment.customerName,
+      orElse: () => const Customer('', '', '', ''),
+    );
+    final rawPhone = customer.phone.trim();
+    if (rawPhone.isEmpty) {
+      _showMessage('Customer phone number not found. Add phone in Clients.');
+      return;
+    }
+    final phone = _normalizePhoneForWhatsApp(rawPhone);
+    final dateStr =
+        '${appointment.date.day.toString().padLeft(2, '0')}/${appointment.date.month.toString().padLeft(2, '0')}/${appointment.date.year}';
+    final timeStr =
+        '${appointment.time.hourOfPeriod == 0 ? 12 : appointment.time.hourOfPeriod}:${appointment.time.minute.toString().padLeft(2, '0')} ${appointment.time.period == DayPeriod.am ? 'AM' : 'PM'}';
+    final msg = 'Namaste ${appointment.customerName},\n'
+        'Your booking at $_parlourName is ${appointment.status}!\n'
+        'Service: ${appointment.serviceName}\n'
+        'Date: $dateStr\n'
+        'Time: $timeStr\n'
+        'Thank you!';
+    final uri = Uri.parse(
+      'https://wa.me/$phone?text=${Uri.encodeComponent(msg)}',
+    );
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   Future<void> _addConfirmedOnlineBooking({
@@ -1815,7 +2726,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     final phone = customer.phone.trim();
     if (phone.isEmpty) return;
 
-    // Auto-send poll if Green API is configured — no confirmation dialog needed
+    // Auto-send poll if Green API is configured â€” no confirmation dialog needed
     if (!_hasGreenApiSettings) return;
 
     await _sendGreenApiConfirmationPoll(appointment, phone);
@@ -1847,8 +2758,8 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
           'message':
               'Confirm your booking: ${appointment.serviceName} on $date at ${appointment.time.format(context)}',
           'options': [
-            {'optionName': '✅ Yes, I confirm'},
-            {'optionName': '❌ No, cancel'},
+            {'optionName': 'âœ… Yes, I confirm'},
+            {'optionName': 'âŒ No, cancel'},
           ],
           'multipleAnswers': false,
         }),
@@ -1864,7 +2775,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('✅ WhatsApp poll sent'),
+            content: Text('âœ… WhatsApp poll sent'),
             backgroundColor: Colors.green,
           ),
         );
@@ -1919,6 +2830,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
   }
 
   Future<void> _configureGreenApiNotifications() async {
+    if (!RolePolicy.canSendWithGreenApi(_activeRole)) return;
     if (!_hasGreenApiSettings) return;
 
     final apiUrl = _greenApiUrl.trim().replaceFirst(RegExp(r'/+$'), '');
@@ -1944,6 +2856,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
   }
 
   Future<void> _checkGreenApiNotifications() async {
+    if (!RolePolicy.canSendWithGreenApi(_activeRole)) return;
     if (!_hasGreenApiSettings || _checkingGreenApiNotifications) return;
     _checkingGreenApiNotifications = true;
 
@@ -2124,27 +3037,31 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     if (result == null) return;
     setState(() {
       _ensureCustomerForName(result.customerName);
-      _bills.add(result);
+      final createdEvent = BillAuditEvent(action: 'created', by: _activeRole?.name ?? 'admin', at: DateTime.now()).toJson();
+      _bills.add(result.copyWith(auditLog: [...result.auditLog, createdEvent]));
     });
     await _saveState();
   }
 
   String _nextInvoiceId() {
-    final usedIds = _bills.map((bill) => bill.id).toSet();
-    var highest = 0;
+    final usedIds = _bills.map((bill) => bill.id.trim()).toSet();
+    final prefix = _billPrefix.trim();
+    var highest = _billStartNumber - 1;
     for (final bill in _bills) {
       final id = bill.id.trim();
-      if (RegExp(r'^\d+$').hasMatch(id)) {
-        final number = int.tryParse(id);
+      final match = RegExp(r'(\d+)$').firstMatch(id);
+      if (match != null) {
+        final number = int.tryParse(match.group(1)!);
         if (number != null && number > highest) highest = number;
       }
     }
 
     var next = highest + 1;
-    var invoiceId = next.toString().padLeft(3, '0');
+    if (next < _billStartNumber) next = _billStartNumber;
+    var invoiceId = '$prefix${next.toString().padLeft(3, '0')}';
     while (usedIds.contains(invoiceId)) {
       next++;
-      invoiceId = next.toString().padLeft(3, '0');
+      invoiceId = '$prefix${next.toString().padLeft(3, '0')}';
     }
     return invoiceId;
   }
@@ -2165,33 +3082,79 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
 
     setState(() {
       _ensureCustomerForName(result.customerName);
-      _bills[index] = result;
+      final editedEvent = BillAuditEvent(action: 'edited', by: _activeRole?.name ?? 'admin', at: DateTime.now()).toJson();
+      _bills[index] = result.copyWith(auditLog: [...bill.auditLog, editedEvent]);
     });
     await _saveState();
   }
 
   Future<void> _deleteBill(Bill bill) async {
-    final confirmed = await showDialog<bool>(
+    if (!RolePolicy.canCancelBill(_activeRole)) return;
+    if (bill.isCancelled) return;
+    final reasonController = TextEditingController();
+    String? reasonError;
+    final reason = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete Bill'),
-        content: Text('Delete bill ${bill.id} for ${bill.customerName}?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Cancel Bill'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Cancel bill ${bill.id} for ${bill.customerName}? (Bills are never hard-deleted.)'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonController,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: 'Cancellation reason (required)',
+                  errorText: reasonError,
+                ),
+              ),
+            ],
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Back'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () {
+                final err = BillCancellationPolicy.validateReason(reasonController.text);
+                if (err != null) {
+                  setDialogState(() => reasonError = err);
+                  return;
+                }
+                Navigator.pop(context, reasonController.text.trim());
+              },
+              child: const Text('Cancel Bill'),
+            ),
+          ],
+        ),
       ),
     );
+    reasonController.dispose();
+    if (reason == null) return;
 
-    if (confirmed != true) return;
-    setState(() => _bills.remove(bill));
+    final index = _bills.indexOf(bill);
+    if (index == -1) return;
+    final now = DateTime.now();
+    final actor = _activeRole?.name ?? 'admin';
+    final updatedAudit = <Map<String, dynamic>>[
+      ...bill.auditLog,
+      BillAuditEvent(action: 'cancelled', by: actor, at: now, reason: reason).toJson(),
+    ];
+    setState(() {
+      _bills[index] = bill.copyWith(
+        isCancelled: true,
+        cancelReason: reason,
+        cancelledAt: now,
+        cancelledBy: actor,
+        auditLog: updatedAudit,
+      );
+    });
     await _saveState();
   }
 
@@ -2236,6 +3199,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     if (raw == null || raw.isEmpty) {
       setState(() {
         _mergeSeedCustomers();
+        _initialLoadDone = true;
       });
       await _saveState();
       return;
@@ -2248,56 +3212,366 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
       var addedSeedCustomers = 0;
       setState(() {
         addedSeedCustomers = _mergeSeedCustomers();
+        _initialLoadDone = true;
       });
       if (addedSeedCustomers > 0) {
         await _saveState();
       }
-      if (!_hasBusinessData(data) && addedSeedCustomers == 0) {
+      if (_setupCompleted && !_hasBusinessData(data) && addedSeedCustomers == 0) {
         _scheduleFirstRunRestorePrompt();
       }
       unawaited(_tryScheduledDailyGoogleBackup());
       unawaited(scheduleDailySummaryNotification(_appointments));
+      unawaited(_pullCloudSyncIfNeeded());
     } catch (_) {
       // Keep default data if an older/corrupt saved payload is found.
       setState(() {
         _mergeSeedCustomers();
+        _initialLoadDone = true;
       });
       await _saveState();
     }
   }
 
+  void _scheduleFirstTimeSetup() {
+    if (_setupDialogShown || _setupCompleted) return;
+    _setupDialogShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final updated = await showDialog<_ShopSettings>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const SizedBox.shrink(),
+      );
+      if (updated != null && mounted) {
+        setState(() => _applyShopSettings(updated));
+        await _saveState();
+      }
+    });
+  }
+
   Future<void> _saveState() async {
     await _localStore.saveStateJson(jsonEncode(_backupPayload()));
+    await _syncCoordinator.markLocalChange();
+    if (mounted) setState(() {});
     await _requestAndroidBackup();
     unawaited(_tryAutoGoogleBackup());
+    unawaited(_syncCloudTrialStatus());
+    unawaited(_tryAutoCloudBackup());
+  }
+
+  Future<void> _pullCloudSyncIfNeeded() async {
+    try {
+      final cloud = await CloudTrialService.fetchCloudBackupWithMeta();
+      final decoded = jsonDecode(cloud.payloadJson);
+      if (decoded is! Map<String, dynamic>) return;
+      final cloudBillsCount =
+          decoded['bills'] is List ? (decoded['bills'] as List).length : 0;
+      final cloudParlour = (decoded['parlourName'] ?? '').toString().trim();
+      final cloudIsPlaceholder =
+          (cloudParlour.isEmpty || cloudParlour == 'My Beauty Parlour') &&
+              cloudBillsCount <= 5;
+      final localHasData = _hasBusinessData(_backupPayload());
+      final localIsPlaceholder =
+          _parlourName == 'My Beauty Parlour' && _bills.length <= 5;
+      final cloudIsNewer = !_syncCoordinator.pendingSync &&
+          cloud.backedUpAt != null &&
+          (_syncCoordinator.lastSyncedAt == null ||
+              cloud.backedUpAt!.isAfter(_syncCoordinator.lastSyncedAt!));
+
+      final shouldApplyCloud = !localHasData ||
+          (localIsPlaceholder && cloudBillsCount > _bills.length) ||
+          (!cloudIsPlaceholder && cloudIsNewer);
+
+      if (shouldApplyCloud) {
+        if (!mounted) return;
+        setState(() {
+          _applyBackupData(decoded);
+        });
+        await _localStore.saveStateJson(jsonEncode(_backupPayload()));
+        await _syncCoordinator.markSyncSuccess();
+        if (mounted) setState(() {});
+      } else if (_bills.length > cloudBillsCount || _syncCoordinator.pendingSync) {
+        unawaited(_tryAutoCloudBackup());
+      } else {
+        await _syncCoordinator.markSyncSuccess();
+        if (mounted) setState(() {});
+      }
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('No cloud backup found') || msg.contains('404')) {
+        if (_setupCompleted || _bills.isNotEmpty || _customers.isNotEmpty) {
+          unawaited(_tryAutoCloudBackup());
+        }
+      }
+    }
+  }
+
+  Future<void> _tryAutoCloudBackup({bool showFeedback = false}) async {
+    if (!_setupCompleted && _bills.isEmpty && _customers.isEmpty) return;
+    if (!_syncCoordinator.beginSync()) return;
+    if (mounted) setState(() {});
+
+    try {
+      final safePayload =
+          BackupExportService.stripSensitiveDefaults(_backupPayload());
+      final jsonStr = jsonEncode(safePayload);
+      await CloudTrialService.uploadCloudBackup(payloadJson: jsonStr);
+      await _syncCoordinator.markSyncSuccess();
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Online sync complete! All offline changes saved.'),
+          ),
+        );
+      }
+    } catch (e) {
+      _syncCoordinator.markSyncFailure(e);
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Offline mode: data saved on this device and will auto-sync when online.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() {});
+      if (_syncCoordinator.queuedResync) {
+        unawaited(_tryAutoCloudBackup());
+      }
+    }
+  }
+
+  Widget _buildSyncStatusChip() {
+    final syncing = _syncCoordinator.isSyncing;
+    final pending = _syncCoordinator.pendingSync;
+    final color = syncing
+        ? Colors.blue
+        : (pending ? Colors.orange : Colors.green);
+    final label = syncing
+        ? 'Syncing...'
+        : (pending ? 'Offline • Saved' : 'Synced');
+    final icon = syncing
+        ? Icons.sync_rounded
+        : (pending ? Icons.cloud_off_rounded : Icons.cloud_done_rounded);
+
+    return Tooltip(
+      message: pending
+          ? 'Saved locally on device. Tap to manage sync.'
+          : (_syncCoordinator.lastSyncedAt != null
+              ? 'Last synced: ${DateFormat('dd/MM hh:mm a').format(_syncCoordinator.lastSyncedAt!)}'
+              : 'Tap to check cross-device sync'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: syncing ? null : _showCloudSyncDialog,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: color.withOpacity(0.12),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: color.withOpacity(0.3)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (syncing)
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: color,
+                  ),
+                )
+              else
+                Icon(icon, size: 14, color: color),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCloudSyncDialog() async {
+    final info = await CloudTrialService.getSyncIdentityInfo();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        var working = false;
+        String? statusMsg;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.cloud_sync_rounded),
+                  SizedBox(width: 8),
+                  Text('Cloud Sync (Desktop & Mobile)'),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: (info.isAccountLinked
+                              ? Colors.green
+                              : Colors.orange)
+                          .withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: (info.isAccountLinked
+                                ? Colors.green
+                                : Colors.orange)
+                            .withOpacity(0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          info.isAccountLinked
+                              ? 'Account Sync Active (${info.email ?? "Signed in"})'
+                              : 'Device-Only Sync (Not Linked)',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: info.isAccountLinked
+                                ? Colors.green.shade800
+                                : Colors.orange.shade900,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          info.isAccountLinked
+                              ? 'Desktop અને Mobile બંનેમાં આ જ Google એકાઉન્ટથી Sign In રાખશો એટલે બંનેમાં એકસરખો ડેટા રહેશે.'
+                              : 'અત્યારે આ ડિવાઇસનો ડેટા અલગ છે. Desktop અને Mobile માં એકસરખો ડેટા લાવવા બંનેમાં એક જ Google એકાઉન્ટ Link કરો.',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (statusMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      statusMsg!,
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: working ? null : () => Navigator.of(ctx).pop(),
+                  child: const Text('Close'),
+                ),
+                if (!info.isAccountLinked)
+                  FilledButton.icon(
+                    onPressed: working
+                        ? null
+                        : () async {
+                            setDialogState(() {
+                              working = true;
+                              statusMsg = 'Signing in with Google...';
+                            });
+                            try {
+                              await AuthService().signInWithGoogle();
+                              await _pullCloudSyncIfNeeded();
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Google Account linked & Cloud Sync complete!',
+                                    ),
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              setDialogState(() {
+                                working = false;
+                                statusMsg = 'Google Sign-In failed: $e';
+                              });
+                            }
+                          },
+                    icon: const Icon(Icons.login_rounded, size: 18),
+                    label: const Text('Link Google & Sync'),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed: working
+                        ? null
+                        : () async {
+                            setDialogState(() {
+                              working = true;
+                              statusMsg = 'Syncing with cloud...';
+                            });
+                            await _pullCloudSyncIfNeeded();
+                            await _tryAutoCloudBackup(showFeedback: false);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          },
+                    icon: const Icon(Icons.sync_rounded, size: 18),
+                    label: const Text('Sync Now'),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  List<String> _activeFeatureList() {
+    final list = <String>[];
+    if (_bills.isNotEmpty) list.add('Billing');
+    if (_upiId.trim().isNotEmpty || _bankAccountNumber.trim().isNotEmpty) {
+      list.add('4x5 Print & QR');
+    }
+    if (_staffLoginEnabled) list.add('Staff Login');
+    if (_purchases.isNotEmpty) list.add('Purchases');
+    if (_bankAccounts.isNotEmpty) list.add('Bank Balance');
+    if (_bills.length >= 5) list.add('Reports');
+    if (list.isEmpty) list.add('Billing');
+    return list;
+  }
+
+  Future<void> _syncCloudTrialStatus() async {
+    if (_checkingTrial) return;
+    _checkingTrial = true;
+    try {
+      final status = await CloudTrialService.syncAndFetchStatus(
+        parlourName: _parlourName,
+        ownerName: _ownerName,
+        phone: _shopPhone,
+        city: _shopAddress,
+        billsCount: _bills.length,
+        clientsCount: _customers.length,
+        featuresUsed: _activeFeatureList(),
+      );
+      if (mounted) {
+        setState(() => _cloudTrialStatus = status);
+      }
+    } finally {
+      _checkingTrial = false;
+    }
   }
 
   int _mergeSeedCustomers() {
-    final existingPhones = _customers
-        .map((customer) => _normalizePhone(customer.phone))
-        .where((phone) => phone.isNotEmpty)
-        .toSet();
-    final existingNamePhone = _customers
-        .map((customer) =>
-            '${customer.name.trim().toLowerCase()}|${_normalizePhone(customer.phone)}')
-        .toSet();
-    var added = 0;
-
-    for (final seed in seedCustomerContacts) {
-      final phone = _normalizePhone(seed.phone);
-      final namePhone = '${seed.name.trim().toLowerCase()}|$phone';
-      final isDuplicate = phone.isNotEmpty
-          ? existingPhones.contains(phone)
-          : existingNamePhone.contains(namePhone);
-      if (isDuplicate) continue;
-
-      _customers.add(Customer(seed.id, seed.name, seed.phone, ''));
-      existingPhones.add(phone);
-      existingNamePhone.add(namePhone);
-      added++;
-    }
-
-    return added;
+    // Generic multi-parlour app starts with a clean client list.
+    return 0;
   }
 
   Future<void> _requestAndroidBackup() async {
@@ -2354,7 +3628,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
         .replaceAll(':', '-')
         .replaceAll('.', '-');
     final fileName = 'nupur_beauty_parlour_backup_$timestamp.json';
-    final bytes = utf8.encode(jsonEncode(_backupPayload()));
+    final bytes = utf8.encode(BackupExportService.encodePrettyBackup(_backupPayload()));
 
     await SharePlus.instance.share(
       ShareParams(
@@ -2387,17 +3661,20 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
       return 'Import cancelled.';
     }
 
-    final decoded = jsonDecode(utf8.decode(await file.readAsBytes()));
-    if (decoded is! Map) {
-      throw StateError('This is not a valid app backup file.');
+    final rawJson = utf8.decode(await file.readAsBytes());
+    final validation = BackupExportService.validateBackupJson(rawJson);
+    if (!validation.isValid) {
+      throw StateError(validation.errors.join(' '));
     }
 
-    _applyBackupData(Map<String, dynamic>.from(decoded));
+    _applyBackupData(BackupExportService.stripSensitiveDefaults(validation.data));
     await _saveState();
     return 'Backup imported on this phone.';
   }
 
   void _applyBackupData(Map<String, dynamic> data) {
+    final deletedIds = (data['deletedCustomerIds'] as List? ?? []).whereType<String>().toSet();
+    _deletedCustomerIds..clear()..addAll(deletedIds);
     final customers = (data['customers'] as List? ?? [])
         .whereType<Map>()
         .map((item) => Customer.fromJson(Map<String, dynamic>.from(item)))
@@ -2594,7 +3871,7 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     final session = await _driveSession(interactive: interactive);
     if (session == null) return null;
 
-    final bytes = utf8.encode(jsonEncode(_backupPayload()));
+    final bytes = utf8.encode(BackupExportService.encodePrettyBackup(_backupPayload()));
     final existing = await _findDriveBackup(session.driveApi);
     final media = drive.Media(
       Stream<List<int>>.value(bytes),
@@ -2759,6 +4036,19 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _printBillPdf(Bill bill) async {
+    const receiptFormat = PdfPageFormat(
+      4 * PdfPageFormat.inch,
+      5 * PdfPageFormat.inch,
+      marginAll: 12,
+    );
+    await Printing.layoutPdf(
+      format: receiptFormat,
+      name: 'Bill_${bill.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}',
+      onLayout: (_) => _buildBillPdf(bill),
+    );
+  }
+
   Future<void> _shareBillPdfToClientWhatsApp(Bill bill) async {
     final customer = _customers.firstWhere(
       (customer) => customer.name == bill.customerName,
@@ -2804,155 +4094,381 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
     }
   }
 
+  String _safeBillPdfText(String? input) {
+    if (input == null || input.isEmpty) return '-';
+    final sb = StringBuffer();
+    for (final rune in input.runes) {
+      if (rune == 0x20B9) {
+        sb.write('Rs. ');
+      } else if (rune == 0x2018 || rune == 0x2019) {
+        sb.write("'");
+      } else if (rune == 0x201C || rune == 0x201D) {
+        sb.write('"');
+      } else if (rune == 0x2013 || rune == 0x2014) {
+        sb.write('-');
+      } else if (rune <= 255) {
+        sb.writeCharCode(rune);
+      } else {
+        sb.write(' ');
+      }
+    }
+    final res = sb.toString().trim();
+    return res.isEmpty ? '-' : res;
+  }
+
   Future<Uint8List> _buildBillPdf(Bill bill) async {
     final date =
         '${bill.date.day.toString().padLeft(2, '0')}/${bill.date.month.toString().padLeft(2, '0')}/${bill.date.year}';
+    final time =
+        '${bill.date.hour.toString().padLeft(2, '0')}:${bill.date.minute.toString().padLeft(2, '0')}';
     final fallbackPrice =
         bill.services.isEmpty ? 0.0 : bill.total / bill.services.length;
     final doc = pw.Document();
 
+    // 4 x 5 inch small receipt size (288 pt x 360 pt)
+    const receiptFormat = PdfPageFormat(
+      4 * PdfPageFormat.inch,
+      5 * PdfPageFormat.inch,
+      marginAll: 12,
+    );
+
+    pw.MemoryImage? logoImage;
+    if (_logoPath.trim().isNotEmpty && !kIsWeb) {
+      try {
+        final file = File(_logoPath.trim());
+        if (await file.exists()) {
+          logoImage = pw.MemoryImage(await file.readAsBytes());
+        }
+      } catch (_) {}
+    }
+
+    final cleanUpi = _upiId.trim();
+    final hasUpiQr = _showQrOnBill && cleanUpi.isNotEmpty;
+    final upiPayeeName =
+        _bankAccountHolder.trim().isNotEmpty ? _bankAccountHolder.trim() : _parlourName;
+    final upiUri = hasUpiQr
+        ? 'upi://pay?pa=${Uri.encodeComponent(cleanUpi)}&pn=${Uri.encodeComponent(upiPayeeName)}&am=${bill.total.toStringAsFixed(2)}&cu=INR&tn=${Uri.encodeComponent('Bill ${bill.id}')}'
+        : '';
+
+    final hasBankDetails = _showBankDetailsOnBill &&
+        (_bankName.trim().isNotEmpty ||
+            _bankAccountNumber.trim().isNotEmpty ||
+            _bankIfsc.trim().isNotEmpty ||
+            cleanUpi.isNotEmpty);
+
+    final isModern = _billFormatStyle == 'modern';
+    final isCompact = _billFormatStyle == 'compact';
+
     doc.addPage(
       pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
+        pageFormat: receiptFormat,
         build: (context) {
           return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             children: [
-              pw.Text(
-                _parlourName,
-                style: pw.TextStyle(
-                  fontSize: 24,
-                  fontWeight: pw.FontWeight.bold,
-                ),
-              ),
-              pw.SizedBox(height: 6),
-              if (_shopPhone.trim().isNotEmpty)
-                pw.Text(
-                  'Phone: ${_shopPhone.trim()}',
-                  style: const pw.TextStyle(fontSize: 11),
-                ),
-              if (_shopAddress.trim().isNotEmpty)
-                pw.Text(
-                  _shopAddress.trim(),
-                  style: const pw.TextStyle(fontSize: 11),
-                ),
-              if (_shopPhone.trim().isNotEmpty ||
-                  _shopAddress.trim().isNotEmpty)
-                pw.SizedBox(height: 6),
-              pw.Text('Bill Receipt', style: const pw.TextStyle(fontSize: 14)),
-              pw.Divider(height: 28),
-              _pdfInfoRow('Bill No.', bill.id),
-              _pdfInfoRow('Customer', bill.customerName),
-              _pdfInfoRow('Date', date),
-              _pdfInfoRow('Payment', bill.paymentMode.label),
-              pw.SizedBox(height: 18),
-              pw.Text(
-                'Services',
-                style: pw.TextStyle(
-                  fontSize: 16,
-                  fontWeight: pw.FontWeight.bold,
-                ),
-              ),
-              pw.SizedBox(height: 8),
-              if (bill.services.isEmpty)
-                pw.Text(
-                  'No services',
-                  style: const pw.TextStyle(fontSize: 12),
-                )
-              else
-                pw.Table(
-                  columnWidths: const {
-                    0: pw.FlexColumnWidth(),
-                    1: pw.FixedColumnWidth(90),
-                  },
+              // â”€â”€ Simple Clean Header â”€â”€
+              if (isModern)
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
                   children: [
-                    pw.TableRow(
-                      decoration: const pw.BoxDecoration(
-                        border: pw.Border(
-                          bottom: pw.BorderSide(width: 0.5),
-                        ),
+                    if (logoImage != null) ...[
+                      pw.ClipRRect(
+                        horizontalRadius: 16,
+                        verticalRadius: 16,
+                        child: pw.Image(logoImage,
+                            width: 32, height: 32, fit: pw.BoxFit.cover),
                       ),
-                      children: [
-                        pw.Padding(
-                          padding: const pw.EdgeInsets.only(bottom: 6),
-                          child: pw.Text(
-                            'Service',
+                      pw.SizedBox(width: 8),
+                    ],
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(
+                            _safeBillPdfText(_parlourName),
                             style: pw.TextStyle(
-                              fontSize: 12,
+                              fontSize: 13,
                               fontWeight: pw.FontWeight.bold,
                             ),
                           ),
-                        ),
-                        pw.Padding(
-                          padding: const pw.EdgeInsets.only(bottom: 6),
-                          child: pw.Align(
-                            alignment: pw.Alignment.centerRight,
-                            child: pw.Text(
-                              'Price',
-                              style: pw.TextStyle(
-                                fontSize: 12,
-                                fontWeight: pw.FontWeight.bold,
-                              ),
+                          if (_showShopPhoneOnBill &&
+                              _shopPhone.trim().isNotEmpty)
+                            pw.Text(
+                              'Ph: ${_safeBillPdfText(_shopPhone)}',
+                              style: const pw.TextStyle(
+                                  fontSize: 7.5, color: PdfColors.grey800),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    ...bill.services.map((service) {
-                      final price =
-                          bill.servicePrices[service] ?? fallbackPrice;
-                      return pw.TableRow(
-                        children: [
-                          pw.Padding(
-                            padding: const pw.EdgeInsets.symmetric(vertical: 6),
-                            child: pw.Text(
-                              service,
-                              style: const pw.TextStyle(fontSize: 12),
+                          if (_showShopAddressOnBill &&
+                              _shopAddress.trim().isNotEmpty)
+                            pw.Text(
+                              _safeBillPdfText(_shopAddress),
+                              style: const pw.TextStyle(
+                                  fontSize: 7.2, color: PdfColors.grey700),
                             ),
-                          ),
-                          pw.Padding(
-                            padding: const pw.EdgeInsets.symmetric(vertical: 6),
-                            child: pw.Align(
-                              alignment: pw.Alignment.centerRight,
-                              child: pw.Text(
-                                money(price),
-                                style: const pw.TextStyle(fontSize: 12),
-                              ),
-                            ),
-                          ),
                         ],
-                      );
-                    }),
+                      ),
+                    ),
+                    pw.Text(
+                      'RECEIPT',
+                      style: pw.TextStyle(
+                        fontSize: 8,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColors.grey700,
+                      ),
+                    ),
+                  ],
+                )
+              else
+                pw.Column(
+                  crossAxisAlignment: isCompact
+                      ? pw.CrossAxisAlignment.start
+                      : pw.CrossAxisAlignment.center,
+                  children: [
+                    if (logoImage != null && !isCompact) ...[
+                      pw.ClipRRect(
+                        horizontalRadius: 15,
+                        verticalRadius: 15,
+                        child: pw.Image(logoImage,
+                            width: 30, height: 30, fit: pw.BoxFit.cover),
+                      ),
+                      pw.SizedBox(height: 4),
+                    ],
+                    pw.Text(
+                      _safeBillPdfText(_parlourName),
+                      style: pw.TextStyle(
+                        fontSize: isCompact ? 11.5 : 13.5,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                    if (_showShopPhoneOnBill && _shopPhone.trim().isNotEmpty)
+                      pw.Text(
+                        'Ph: ${_safeBillPdfText(_shopPhone)}',
+                        style: const pw.TextStyle(
+                            fontSize: 8, color: PdfColors.grey800),
+                      ),
+                    if (_showShopAddressOnBill && _shopAddress.trim().isNotEmpty)
+                      pw.Text(
+                        _safeBillPdfText(_shopAddress),
+                        textAlign:
+                            isCompact ? pw.TextAlign.left : pw.TextAlign.center,
+                        style: const pw.TextStyle(
+                            fontSize: 7.5, color: PdfColors.grey700),
+                      ),
                   ],
                 ),
-              pw.Divider(height: 28),
+
+              pw.SizedBox(height: 6),
+              pw.Divider(height: 1, thickness: 0.7, color: PdfColors.grey800),
+              pw.SizedBox(height: 5),
+
+              // â”€â”€ Simple Bill Meta Info â”€â”€
               pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
                   pw.Text(
-                    'Total',
+                    'Bill No: ${_safeBillPdfText(bill.id)}',
                     style: pw.TextStyle(
-                      fontSize: 18,
+                        fontSize: 8.5, fontWeight: pw.FontWeight.bold),
+                  ),
+                  pw.Text(
+                    '$date | $time',
+                    style: const pw.TextStyle(
+                        fontSize: 7.8, color: PdfColors.grey800),
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 2.5),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Expanded(
+                    child: pw.Text(
+                      'Client: ${_safeBillPdfText(bill.customerName.isEmpty ? 'Walk-in' : bill.customerName)}',
+                      style: const pw.TextStyle(fontSize: 8.5),
+                    ),
+                  ),
+                  if (_showPaymentModeOnBill)
+                    pw.Text(
+                      'Mode: ${_safeBillPdfText(bill.paymentMode.label)}',
+                      style: const pw.TextStyle(
+                          fontSize: 8, color: PdfColors.grey800),
+                    ),
+                ],
+              ),
+
+              pw.SizedBox(height: 5),
+              pw.Divider(height: 1, thickness: 0.5, color: PdfColors.grey400),
+              pw.SizedBox(height: 4),
+
+              // â”€â”€ Clean Services Table â”€â”€
+              pw.Row(
+                children: [
+                  pw.Expanded(
+                    child: pw.Text(
+                      'SERVICE',
+                      style: pw.TextStyle(
+                          fontSize: 7.5,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.grey700),
+                    ),
+                  ),
+                  pw.Text(
+                    'AMOUNT',
+                    style: pw.TextStyle(
+                        fontSize: 7.5,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColors.grey700),
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 3),
+              if (bill.services.isEmpty)
+                pw.Text('No services',
+                    style: const pw.TextStyle(fontSize: 8))
+              else
+                ...bill.services.take(10).map((service) {
+                  final price = bill.servicePrices[service] ?? fallbackPrice;
+                  return pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2),
+                    child: pw.Row(
+                      children: [
+                        pw.Expanded(
+                          child: pw.Text(
+                            _safeBillPdfText(service),
+                            style: const pw.TextStyle(fontSize: 8.5),
+                          ),
+                        ),
+                        pw.Text(
+                          'Rs. ${price.toStringAsFixed(price % 1 == 0 ? 0 : 2)}',
+                          style: const pw.TextStyle(fontSize: 8.5),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              if (bill.services.length > 10)
+                pw.Text(
+                  '+ ${bill.services.length - 10} more services',
+                  style: const pw.TextStyle(
+                      fontSize: 7.5, color: PdfColors.grey600),
+                ),
+
+              pw.SizedBox(height: 4),
+              pw.Divider(height: 1, thickness: 0.7, color: PdfColors.grey800),
+              pw.SizedBox(height: 4),
+
+              // â”€â”€ Clean Total â”€â”€
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(
+                    'TOTAL',
+                    style: pw.TextStyle(
+                      fontSize: 10.5,
                       fontWeight: pw.FontWeight.bold,
                     ),
                   ),
                   pw.Text(
-                    money(bill.total),
+                    'Rs. ${bill.total.toStringAsFixed(bill.total % 1 == 0 ? 0 : 2)}',
                     style: pw.TextStyle(
-                      fontSize: 18,
+                      fontSize: 11,
                       fontWeight: pw.FontWeight.bold,
                     ),
                   ),
                 ],
               ),
+              pw.SizedBox(height: 4),
+              pw.Divider(height: 1, thickness: 0.7, color: PdfColors.grey800),
+
               pw.Spacer(),
+
+              // â”€â”€ Clean Bank Details + Dynamic UPI QR Code â”€â”€
+              if (hasBankDetails || hasUpiQr) ...[
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  children: [
+                    if (hasBankDetails)
+                      pw.Expanded(
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text(
+                              'PAYMENT / BANK DETAILS',
+                              style: pw.TextStyle(
+                                fontSize: 7,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.grey800,
+                              ),
+                            ),
+                            pw.SizedBox(height: 2),
+                            if (_bankName.trim().isNotEmpty)
+                              pw.Text(
+                                'Bank: ${_safeBillPdfText(_bankName)}',
+                                style: const pw.TextStyle(fontSize: 7.2),
+                              ),
+                            if (_bankAccountHolder.trim().isNotEmpty)
+                              pw.Text(
+                                'Name: ${_safeBillPdfText(_bankAccountHolder)}',
+                                style: const pw.TextStyle(fontSize: 7.2),
+                              ),
+                            if (_bankAccountNumber.trim().isNotEmpty)
+                              pw.Text(
+                                'A/c: ${_safeBillPdfText(_bankAccountNumber)}',
+                                style: const pw.TextStyle(fontSize: 7.2),
+                              ),
+                            if (_bankIfsc.trim().isNotEmpty)
+                              pw.Text(
+                                'IFSC: ${_safeBillPdfText(_bankIfsc)}',
+                                style: const pw.TextStyle(fontSize: 7.2),
+                              ),
+                            if (cleanUpi.isNotEmpty)
+                              pw.Text(
+                                'UPI: ${_safeBillPdfText(cleanUpi)}',
+                                style: pw.TextStyle(
+                                  fontSize: 7.5,
+                                  fontWeight: pw.FontWeight.bold,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    if (hasUpiQr) ...[
+                      if (hasBankDetails) pw.SizedBox(width: 8),
+                      pw.Column(
+                        children: [
+                          pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: upiUri,
+                            width: 52,
+                            height: 52,
+                          ),
+                          pw.SizedBox(height: 2),
+                          pw.Text(
+                            'Scan & Pay',
+                            style: pw.TextStyle(
+                              fontSize: 6.5,
+                              fontWeight: pw.FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+                pw.SizedBox(height: 6),
+              ],
+
+              // â”€â”€ Footer â”€â”€
               pw.Center(
                 child: pw.Text(
                   _invoiceFooter.trim().isEmpty
-                      ? 'Thank you.'
-                      : _invoiceFooter.trim(),
-                  style: const pw.TextStyle(fontSize: 12),
+                      ? 'Thank you! Visit again.'
+                      : _safeBillPdfText(_invoiceFooter),
+                  textAlign: pw.TextAlign.center,
+                  style: const pw.TextStyle(
+                    fontSize: 8,
+                    color: PdfColors.grey700,
+                  ),
                 ),
               ),
             ],
@@ -2993,6 +4509,8 @@ class _ParlourHomeState extends State<ParlourHome> with WidgetsBindingObserver {
 class _DashboardPage extends StatefulWidget {
   const _DashboardPage({
     required this.parlourName,
+    required this.shopTagline,
+    required this.logoPath,
     required this.bills,
     required this.purchases,
     required this.investments,
@@ -3008,6 +4526,8 @@ class _DashboardPage extends StatefulWidget {
   });
 
   final String parlourName;
+  final String shopTagline;
+  final String logoPath;
   final List<Bill> bills;
   final List<PurchaseItem> purchases;
   final List<InvestmentTransaction> investments;
@@ -3039,7 +4559,9 @@ class _DashboardPageState extends State<_DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final filteredBills = widget.bills
-        .where((bill) => _isDateInRange(bill.date, _rangeStart, _rangeEnd))
+        .where((bill) =>
+            !bill.isCancelled &&
+            _isDateInRange(bill.date, _rangeStart, _rangeEnd))
         .toList();
     final filteredPurchases = widget.purchases
         .where((purchase) =>
@@ -3076,23 +4598,40 @@ class _DashboardPageState extends State<_DashboardPage> {
             Expanded(
                 child: _Header(
                     title: widget.parlourName,
-                    subtitle: 'Only for ladies - ready for a great day?')),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(26),
-              child: Image.asset(
-                'assets/logo.png',
-                width: 52,
-                height: 52,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => CircleAvatar(
-                  radius: 26,
-                  backgroundColor: Theme.of(context)
-                      .colorScheme
-                      .primary
-                      .withValues(alpha: 0.1),
-                  child: Icon(Icons.spa_rounded,
-                      color: Theme.of(context).colorScheme.primary, size: 28),
-                ),
+                    subtitle: widget.shopTagline.trim().isEmpty
+                        ? 'Beauty & Wellness Studio'
+                        : widget.shopTagline.trim())),
+            GestureDetector(
+              onTap: () => widget.onOpenTab(7),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(26),
+                child: widget.logoPath.trim().isNotEmpty && !kIsWeb
+                    ? Image.file(
+                        File(widget.logoPath.trim()),
+                        width: 52,
+                        height: 52,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => CircleAvatar(
+                          radius: 26,
+                          backgroundColor: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.1),
+                          child: Icon(Icons.spa_rounded,
+                              color: Theme.of(context).colorScheme.primary,
+                              size: 28),
+                        ),
+                      )
+                    : CircleAvatar(
+                        radius: 26,
+                        backgroundColor: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.1),
+                        child: Icon(Icons.spa_rounded,
+                            color: Theme.of(context).colorScheme.primary,
+                            size: 28),
+                      ),
               ),
             ),
           ],
@@ -3119,7 +4658,7 @@ class _DashboardPageState extends State<_DashboardPage> {
                 child: _ActionButton(
                     icon: Icons.receipt_long_rounded,
                     label: 'Bill',
-                    color: const Color(0xff0369A1),
+                    color: const Color(0xff18181B),
                     onTap: () => widget.onQuickAction('bill'))),
           ],
         ),
@@ -3137,7 +4676,7 @@ class _DashboardPageState extends State<_DashboardPage> {
               'Bills',
               filteredBills.length.toString(),
               Icons.receipt_long_rounded,
-              const Color(0xff0369A1),
+              const Color(0xff18181B),
               onTap: () => widget.onOpenTab(2),
             ),
             _Metric(
@@ -3152,7 +4691,7 @@ class _DashboardPageState extends State<_DashboardPage> {
               'Purchases',
               money(rangePurchases),
               Icons.shopping_bag_rounded,
-              const Color(0xff0369A1),
+              const Color(0xff18181B),
               onTap: () => widget.onOpenTab(4),
             ),
           ],
@@ -3170,7 +4709,7 @@ class _DashboardPageState extends State<_DashboardPage> {
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xff0EA5E9).withValues(alpha: 0.12),
+                    color: const Color(0xff334155).withValues(alpha: 0.12),
                     blurRadius: 16,
                     offset: const Offset(0, 6),
                   ),
@@ -3181,12 +4720,12 @@ class _DashboardPageState extends State<_DashboardPage> {
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: const Color(0xff0EA5E9).withValues(alpha: 0.12),
+                      color: const Color(0xff334155).withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: const Icon(
                       Icons.account_balance_wallet_rounded,
-                      color: Color(0xff0EA5E9),
+                      color: Color(0xff334155),
                       size: 24,
                     ),
                   ),
@@ -3221,7 +4760,7 @@ class _DashboardPageState extends State<_DashboardPage> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: const Color(0xff0EA5E9).withValues(alpha: 0.1),
+                      color: const Color(0xff334155).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: const Row(
@@ -3230,7 +4769,7 @@ class _DashboardPageState extends State<_DashboardPage> {
                         Text(
                           'View',
                           style: TextStyle(
-                            color: Color(0xff0EA5E9),
+                            color: Color(0xff334155),
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
                           ),
@@ -3238,7 +4777,7 @@ class _DashboardPageState extends State<_DashboardPage> {
                         SizedBox(width: 2),
                         Icon(
                           Icons.chevron_right,
-                          color: Color(0xff0EA5E9),
+                          color: Color(0xff334155),
                           size: 16,
                         ),
                       ],
@@ -3266,7 +4805,7 @@ class _DashboardPageState extends State<_DashboardPage> {
               child: _ActionButton(
                 icon: Icons.share_rounded,
                 label: 'Share Backup',
-                color: const Color(0xff0EA5E9),
+                color: const Color(0xff334155),
                 onTap: widget.onShareBackup,
               ),
             ),
@@ -3699,7 +5238,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
           ),
           child: Column(
             children: [
-              // ── Handle & Title ───────────────────────────────────────────
+              // â”€â”€ Handle & Title â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
               const SizedBox(height: 12),
               Center(
                 child: Container(
@@ -3745,13 +5284,13 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
               ),
               const Divider(height: 1),
 
-              // ── Body ──────────────────────────────────────────────────────
+              // â”€â”€ Body â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
               Expanded(
                 child: ListView(
                   controller: scrollController,
                   padding: const EdgeInsets.all(20),
                   children: [
-                    // ── Summary Card ──────────────────────────────────────
+                    // â”€â”€ Summary Card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
@@ -3828,7 +5367,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        'Total Credit (જમા)',
+                                        'Total Credit (àªœàª®àª¾)',
                                         style: TextStyle(
                                           color: Colors.white.withOpacity(0.8),
                                           fontSize: 10,
@@ -3862,7 +5401,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        'Total Debit (ઉપાડ)',
+                                        'Total Debit (àª‰àªªàª¾àª¡)',
                                         style: TextStyle(
                                           color: Colors.white.withOpacity(0.8),
                                           fontSize: 10,
@@ -3889,7 +5428,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                     ),
                     const SizedBox(height: 24),
 
-                    // ── Accounts Header & Add Button ───────────────────────
+                    // â”€â”€ Accounts Header & Add Button â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -3921,7 +5460,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                     ),
                     const SizedBox(height: 14),
 
-                    // ── Accounts List ───────────────────────────────────────
+                    // â”€â”€ Accounts List â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     if (widget.bankAccounts.isEmpty) ...[
                       const SizedBox(height: 40),
                       Center(
@@ -4052,7 +5591,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                                                     'A/c: ${account.accountNumber}',
                                                   if (account.note.isNotEmpty)
                                                     account.note,
-                                                ].join(' • '),
+                                                ].join(' \u2022 '),
                                                 style: TextStyle(
                                                   fontSize: 12,
                                                   color:
@@ -4184,7 +5723,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                                               Icons.add_circle_outline_rounded,
                                               size: 16),
                                           label: const Text(
-                                            '+ Credit (જમા)',
+                                            '+ Credit (àªœàª®àª¾)',
                                             style: TextStyle(
                                                 fontSize: 12,
                                                 fontWeight: FontWeight.bold),
@@ -4213,7 +5752,7 @@ class _BankAccountsSheetState extends State<_BankAccountsSheet> {
                                               Icons.remove_circle_outline_rounded,
                                               size: 16),
                                           label: const Text(
-                                            '- Debit (ઉપાડ)',
+                                            '- Debit (àª‰àªªàª¾àª¡)',
                                             style: TextStyle(
                                                 fontSize: 12,
                                                 fontWeight: FontWeight.bold),
@@ -4466,7 +6005,7 @@ class _BankAccountPassbookSheetState extends State<_BankAccountPassbookSheet> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
-                                  Text('Credit (જમા)',
+                                  Text('Credit (àªœàª®àª¾)',
                                       style: TextStyle(
                                           color: Colors.white.withOpacity(0.75),
                                           fontSize: 10)),
@@ -4481,7 +6020,7 @@ class _BankAccountPassbookSheetState extends State<_BankAccountPassbookSheet> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
-                                  Text('Debit (ઉપાડ)',
+                                  Text('Debit (àª‰àªªàª¾àª¡)',
                                       style: TextStyle(
                                           color: Colors.white.withOpacity(0.75),
                                           fontSize: 10)),
@@ -4514,7 +6053,7 @@ class _BankAccountPassbookSheetState extends State<_BankAccountPassbookSheet> {
                             ),
                             icon: const Icon(Icons.add_rounded, size: 20),
                             label: const Text(
-                              '+ Add Credit (જમા)',
+                              '+ Add Credit (àªœàª®àª¾)',
                               style: TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 13),
                             ),
@@ -4534,7 +6073,7 @@ class _BankAccountPassbookSheetState extends State<_BankAccountPassbookSheet> {
                             ),
                             icon: const Icon(Icons.remove_rounded, size: 20),
                             label: const Text(
-                              '- Add Debit (ઉપાડ)',
+                              '- Add Debit (àª‰àªªàª¾àª¡)',
                               style: TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 13),
                             ),
@@ -4653,7 +6192,7 @@ class _BankAccountPassbookSheetState extends State<_BankAccountPassbookSheet> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      '$dateStr • $timeStr',
+                                      '$dateStr \u2022 $timeStr',
                                       style: TextStyle(
                                         fontSize: 11,
                                         color: _mutedTextColor(context),
@@ -4820,7 +6359,7 @@ class _BankTransactionDialogState extends State<_BankTransactionDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isCredit ? 'Add Credit (જમા)' : 'Add Debit (ઉપાડ)',
+                  isCredit ? 'Add Credit (àªœàª®àª¾)' : 'Add Debit (àª‰àªªàª¾àª¡)',
                   style: const TextStyle(
                       fontWeight: FontWeight.bold, fontSize: 16),
                 ),
@@ -4869,7 +6408,7 @@ class _BankTransactionDialogState extends State<_BankTransactionDialog> {
                         ),
                         alignment: Alignment.center,
                         child: Text(
-                          '+ Credit (જમા)',
+                          '+ Credit (àªœàª®àª¾)',
                           style: TextStyle(
                             color: isCredit
                                 ? Colors.white
@@ -4904,7 +6443,7 @@ class _BankTransactionDialogState extends State<_BankTransactionDialog> {
                         ),
                         alignment: Alignment.center,
                         child: Text(
-                          '- Debit (ઉપાડ)',
+                          '- Debit (àª‰àªªàª¾àª¡)',
                           style: TextStyle(
                             color: !isCredit
                                 ? Colors.white
@@ -4929,7 +6468,7 @@ class _BankTransactionDialogState extends State<_BankTransactionDialog> {
                 style: const TextStyle(
                     fontSize: 20, fontWeight: FontWeight.bold),
                 decoration: InputDecoration(
-                  labelText: 'Amount (₹) *',
+                  labelText: 'Amount (Rs.) *',
                   hintText: '0.00',
                   prefixIcon: Icon(Icons.currency_rupee_rounded,
                       color: activeColor),
@@ -5199,7 +6738,7 @@ class _BankAccountDialogState extends State<_BankAccountDialog> {
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(
-                  labelText: 'Opening / Old Balance (₹) *',
+                  labelText: 'Opening / Old Balance (Rs.) *',
                   hintText: 'e.g. 50000',
                   prefixIcon: Icon(Icons.currency_rupee_rounded),
                 ),
@@ -5267,6 +6806,7 @@ class _CustomersPage extends StatefulWidget {
     required this.onDeleteMultiple,
     required this.onUpdateCustomer,
     this.onAddBill,
+    this.isStaffMode = false,
   });
 
   final List<Customer> customers;
@@ -5281,6 +6821,7 @@ class _CustomersPage extends StatefulWidget {
   final Future<void> Function(Customer customer, Customer updatedCustomer)
       onUpdateCustomer;
   final void Function(Customer customer)? onAddBill;
+  final bool isStaffMode;
 
   @override
   State<_CustomersPage> createState() => _CustomersPageState();
@@ -5291,7 +6832,7 @@ class _CustomersPageState extends State<_CustomersPage> {
   bool _isImporting = false;
   bool _isImportingPhoneContacts = false;
 
-  // ── Multi-select state ───────────────────────────────────────────────────
+  // â”€â”€ Multi-select state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   final Set<String> _selectedIds = {};
   bool get _isSelecting => _selectedIds.isNotEmpty;
 
@@ -5359,7 +6900,7 @@ class _CustomersPageState extends State<_CustomersPage> {
       return text.contains(_query.toLowerCase());
     }).toList()
       ..sort((a, b) {
-        // IDs are millisecond timestamps — higher = newer, show first
+        // IDs are millisecond timestamps â€” higher = newer, show first
         final aTs = int.tryParse(a.id) ?? 0;
         final bTs = int.tryParse(b.id) ?? 0;
         return bTs.compareTo(aTs);
@@ -5376,7 +6917,7 @@ class _CustomersPageState extends State<_CustomersPage> {
             bottom: _isSelecting ? 88 : 16,
           ),
           children: [
-            // ── Header — swaps to selection count when selecting ────────
+            // â”€â”€ Header â€” swaps to selection count when selecting â”€â”€â”€â”€â”€â”€â”€â”€
             if (_isSelecting)
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
@@ -5409,7 +6950,7 @@ class _CustomersPageState extends State<_CustomersPage> {
                   title: 'Clients',
                   subtitle: 'Search customers, notes, and pending dues.'),
               const SizedBox(height: 16),
-              // ── Search + overflow menu row ──────────────────────────
+              // â”€â”€ Search + overflow menu row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
               Row(
                 children: [
                   Expanded(
@@ -5420,26 +6961,27 @@ class _CustomersPageState extends State<_CustomersPage> {
                       onChanged: (value) => setState(() => _query = value),
                     ),
                   ),
-                  PopupMenuButton<String>(
-                    tooltip: 'More options',
-                    onSelected: (value) {
-                      if (value == 'delete_all') _deleteAllCustomers();
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'delete_all',
-                        child: Row(
-                          children: [
-                            Icon(Icons.delete_sweep_outlined,
-                                color: Colors.red),
-                            SizedBox(width: 12),
-                            Text('Delete All Clients',
-                                style: TextStyle(color: Colors.red)),
-                          ],
+                  if (!widget.isStaffMode)
+                    PopupMenuButton<String>(
+                      tooltip: 'More options',
+                      onSelected: (value) {
+                        if (value == 'delete_all') _deleteAllCustomers();
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'delete_all',
+                          child: Row(
+                            children: [
+                              Icon(Icons.delete_sweep_outlined,
+                                  color: Colors.red),
+                              SizedBox(width: 12),
+                              Text('Delete All Clients',
+                                  style: TextStyle(color: Colors.red)),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -5452,39 +6994,44 @@ class _CustomersPageState extends State<_CustomersPage> {
                     icon: const Icon(Icons.person_add_alt),
                     label: const Text('Add Customer'),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: _isImporting ? null : _importCustomers,
-                    icon: _isImporting
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.upload_file_outlined),
-                    label: const Text('Upload Excel'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed:
-                        _isImportingPhoneContacts ? null : _importPhoneContacts,
-                    icon: _isImportingPhoneContacts
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.contact_phone_outlined),
-                    label: const Text('Phone Contacts'),
-                  ),
+                  if (!widget.isStaffMode) ...[
+                    OutlinedButton.icon(
+                      onPressed: _isImporting ? null : _importCustomers,
+                      icon: _isImporting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.upload_file_outlined),
+                      label: const Text('Upload Excel'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _isImportingPhoneContacts
+                          ? null
+                          : _importPhoneContacts,
+                      icon: _isImportingPhoneContacts
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.contact_phone_outlined),
+                      label: const Text('Phone Contacts'),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 16),
             ],
 
-            // ── Customer tiles ────────────────────────────────────────────
+            // â”€â”€ Customer tiles â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             ...filtered.map((customer) {
               final isSelected = _selectedIds.contains(customer.id);
               return GestureDetector(
-                onLongPress: () => _toggleSelect(customer.id),
+                onLongPress: widget.isStaffMode
+                    ? null
+                    : () => _toggleSelect(customer.id),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
                   margin: const EdgeInsets.only(bottom: 12),
@@ -5518,10 +7065,13 @@ class _CustomersPageState extends State<_CustomersPage> {
                                   onAddBill: widget.onAddBill != null
                                       ? () => widget.onAddBill!(customer)
                                       : null,
+                                  isStaffMode: widget.isStaffMode,
                                 ),
                               ),
                             ),
-                    onLongPress: () => _toggleSelect(customer.id),
+                    onLongPress: widget.isStaffMode
+                        ? null
+                        : () => _toggleSelect(customer.id),
                     contentPadding:
                         const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                     leading: isSelected
@@ -5546,8 +7096,7 @@ class _CustomersPageState extends State<_CustomersPage> {
                         style: const TextStyle(
                             fontWeight: FontWeight.bold, fontSize: 16)),
                     subtitle: Text(
-                      '${customer.phone} • ${customer.note}'
-                      '${customer.referredBy.isNotEmpty ? '\nReferred by: ${customer.referredBy}' : ''}',
+                      '${[customer.phone, customer.note].where((s) => s.trim().isNotEmpty).join(' \u2022 ')}${customer.referredBy.isNotEmpty ? '\nReferred by: ${customer.referredBy}' : ''}',
                       style: TextStyle(
                           height: 1.4, color: _mutedTextColor(context)),
                     ),
@@ -5556,19 +7105,21 @@ class _CustomersPageState extends State<_CustomersPage> {
                         : Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              IconButton(
-                                tooltip: 'Edit client',
-                                icon: const Icon(Icons.edit_outlined),
-                                onPressed: () =>
-                                    widget.onEditCustomer(customer),
-                              ),
-                              IconButton(
-                                tooltip: 'Delete client',
-                                icon: const Icon(Icons.delete_outline),
-                                color: Colors.red,
-                                onPressed: () =>
-                                    widget.onDeleteCustomer(customer),
-                              ),
+                              if (!widget.isStaffMode) ...[
+                                IconButton(
+                                  tooltip: 'Edit client',
+                                  icon: const Icon(Icons.edit_outlined),
+                                  onPressed: () =>
+                                      widget.onEditCustomer(customer),
+                                ),
+                                IconButton(
+                                  tooltip: 'Delete client',
+                                  icon: const Icon(Icons.delete_outline),
+                                  color: Colors.red,
+                                  onPressed: () =>
+                                      widget.onDeleteCustomer(customer),
+                                ),
+                              ],
                               IconButton(
                                 icon: Container(
                                   padding: const EdgeInsets.all(8),
@@ -5595,7 +7146,7 @@ class _CustomersPageState extends State<_CustomersPage> {
           ],
         ),
 
-        // ── Floating action bar shown during multi-select ────────────────
+        // â”€â”€ Floating action bar shown during multi-select â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if (_isSelecting)
           Positioned(
             left: 16,
@@ -5884,6 +7435,7 @@ class _AppointmentsPage extends StatefulWidget {
     required this.onConfirmAppointment,
     required this.onMarkArrived,
     required this.onDeleteAppointment,
+    this.onWhatsAppAppointment,
   });
 
   final List<Appointment> appointments;
@@ -5905,6 +7457,7 @@ class _AppointmentsPage extends StatefulWidget {
   final ValueChanged<Appointment> onConfirmAppointment;
   final ValueChanged<Appointment> onMarkArrived;
   final ValueChanged<Appointment> onDeleteAppointment;
+  final ValueChanged<Appointment>? onWhatsAppAppointment;
 
   @override
   State<_AppointmentsPage> createState() => _AppointmentsPageState();
@@ -5956,19 +7509,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
         list = decoded.map((e) => OnlineBooking.fromJson(Map<String, dynamic>.from(e as Map))).toList();
       }
 
-      // 1. Fetch live from Render Backend API
-      try {
-        final apiList = await FirestoreBookingService.fetchFromBackendApi();
-        if (apiList.isNotEmpty) {
-          final map = {for (var b in list) b.id: b};
-          for (var b in apiList) {
-            map[b.id] = b;
-          }
-          list = map.values.toList();
-        }
-      } catch (_) {}
-
-      // 2. Fetch from Firestore if configured
+      // 1. Fetch from Firestore if configured
       final projId = await FirestoreBookingService.getProjectId();
       if (projId.isNotEmpty && projId != FirestoreBookingService.defaultProjectId) {
         try {
@@ -6032,11 +7573,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
       );
     }
 
-    // 1. Update status on Render Backend API & Firestore
-    await FirestoreBookingService.updateStatusOnBackendApi(
-      bookingId: booking.id,
-      newStatus: 'Confirmed',
-    );
+    // 1. Update status in Firestore
     final projId = await FirestoreBookingService.getProjectId();
     if (projId.isNotEmpty && projId != FirestoreBookingService.defaultProjectId) {
       await FirestoreBookingService.updateStatusInFirestore(
@@ -6061,7 +7598,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('✅ બુકિંગ કન્ફર્મ થયું: ${booking.customerName}! WhatsApp ખોલી રહ્યું છે...'),
+        content: Text('âœ… àª¬à«àª•àª¿àª‚àª— àª•àª¨à«àª«àª°à«àª® àª¥àª¯à«àª‚: ${booking.customerName}! WhatsApp àª–à«‹àª²à«€ àª°àª¹à«àª¯à«àª‚ àª›à«‡...'),
         backgroundColor: Colors.green.shade700,
       ),
     );
@@ -6075,24 +7612,24 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
           : 'Nupur Beauty Parlour (Only for Ladies)';
 
       final message = '''
-🌸 *${parlour}* 🌸
-✨ *બુકિંગ કન્ફર્મેશન / Booking Confirmed* ✨
+ðŸŒ¸ *${parlour}* ðŸŒ¸
+âœ¨ *àª¬à«àª•àª¿àª‚àª— àª•àª¨à«àª«àª°à«àª®à«‡àª¶àª¨ / Booking Confirmed* âœ¨
 
-નમસ્તે *${booking.customerName}* જી! 🙏
-તમારું બ્યુટી પાર્લર એપોઇન્ટમેન્ટ બુકિંગ કન્ફર્મ થઈ ગયું છે.
+àª¨àª®àª¸à«àª¤à«‡ *${booking.customerName}* àªœà«€! ðŸ™
+àª¤àª®àª¾àª°à«àª‚ àª¬à«àª¯à«àªŸà«€ àªªàª¾àª°à«àª²àª° àªàªªà«‹àª‡àª¨à«àªŸàª®à«‡àª¨à«àªŸ àª¬à«àª•àª¿àª‚àª— àª•àª¨à«àª«àª°à«àª® àª¥àªˆ àª—àª¯à«àª‚ àª›à«‡.
 (Your appointment has been *CONFIRMED*!)
 
-📋 *બુકિંગ આઈડી / Booking ID:* #${booking.bookingRef}
-📅 *તારીખ / Date:* $dateFormatted
-⏰ *સમય સ્લોટ / Time Slot:* ${booking.timeSlot}
-💅 *સર્વિસ / Services:* ${booking.serviceNames}
-💰 *કુલ અંદાજિત રકમ / Estimated Total:* ₹${booking.totalAmount.toStringAsFixed(0)}
+ðŸ“‹ *àª¬à«àª•àª¿àª‚àª— àª†àªˆàª¡à«€ / Booking ID:* #${booking.bookingRef}
+ðŸ“… *àª¤àª¾àª°à«€àª– / Date:* $dateFormatted
+â° *àª¸àª®àª¯ àª¸à«àª²à«‹àªŸ / Time Slot:* ${booking.timeSlot}
+ðŸ’… *àª¸àª°à«àªµàª¿àª¸ / Services:* ${booking.serviceNames}
+ðŸ’° *àª•à«àª² àª…àª‚àª¦àª¾àªœàª¿àª¤ àª°àª•àª® / Estimated Total:* â‚¹${booking.totalAmount.toStringAsFixed(0)}
 
-📍 *સ્થળ / Address:* $address
-📞 *સંપર્ક / Phone:* ${widget.shopPhone}
+ðŸ“ *àª¸à«àª¥àª³ / Address:* $address
+ðŸ“ž *àª¸àª‚àªªàª°à«àª• / Phone:* ${widget.shopPhone}
 
-જો તમારે સમયમાં કોઈ ફેરફાર કરવો હોય તો કૃપા કરીને આ નંબર પર જાણ કરશો.
-અમે તમારી સેવામાં હાજર રહીશું! આભાર! 💖
+àªœà«‹ àª¤àª®àª¾àª°à«‡ àª¸àª®àª¯àª®àª¾àª‚ àª•à«‹àªˆ àª«à«‡àª°àª«àª¾àª° àª•àª°àªµà«‹ àª¹à«‹àª¯ àª¤à«‹ àª•à«ƒàªªàª¾ àª•àª°à«€àª¨à«‡ àª† àª¨àª‚àª¬àª° àªªàª° àªœàª¾àª£ àª•àª°àª¶à«‹.
+àª…àª®à«‡ àª¤àª®àª¾àª°à«€ àª¸à«‡àªµàª¾àª®àª¾àª‚ àª¹àª¾àªœàª° àª°àª¹à«€àª¶à«àª‚! àª†àª­àª¾àª°! ðŸ’–
 ''';
 
       final uri = Uri.parse('https://wa.me/$phone?text=${Uri.encodeComponent(message)}');
@@ -6103,11 +7640,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
   }
 
   Future<void> _rejectOnlineBookingDirectly(OnlineBooking booking) async {
-    // 1. Update status on Render Backend API & Firestore
-    await FirestoreBookingService.updateStatusOnBackendApi(
-      bookingId: booking.id,
-      newStatus: 'Cancelled',
-    );
+    // 1. Update status in Firestore
     final projId = await FirestoreBookingService.getProjectId();
     if (projId.isNotEmpty && projId != FirestoreBookingService.defaultProjectId) {
       await FirestoreBookingService.updateStatusInFirestore(
@@ -6132,7 +7665,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('❌ રિક્વેસ્ટ રદ થઈ. વેબસાઇટ પર સ્લોટ ફરીથી Free થઈ ગયો છે.'),
+        content: Text('âŒ àª°àª¿àª•à«àªµà«‡àª¸à«àªŸ àª°àª¦ àª¥àªˆ. àªµà«‡àª¬àª¸àª¾àª‡àªŸ àªªàª° àª¸à«àª²à«‹àªŸ àª«àª°à«€àª¥à«€ Free àª¥àªˆ àª—àª¯à«‹ àª›à«‡.'),
         backgroundColor: Colors.red,
       ),
     );
@@ -6165,7 +7698,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                   ),
                   const SizedBox(width: 8),
                   const Text(
-                    '🌐 નવી ઓનલાઇન બુકિંગ વિનંતી',
+                    'ðŸŒ àª¨àªµà«€ àª“àª¨àª²àª¾àª‡àª¨ àª¬à«àª•àª¿àª‚àª— àªµàª¿àª¨àª‚àª¤à«€',
                     style: TextStyle(
                         fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xff92400E)),
                   ),
@@ -6191,7 +7724,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
           ),
           Text(
-            '📱 ${req.customerPhone}  •  #${req.bookingRef}',
+            '${req.customerPhone} \u2022 #${req.bookingRef}',
             style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
           ),
           const SizedBox(height: 8),
@@ -6207,12 +7740,12 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.access_time_rounded, size: 15, color: Color(0xff0369A1)),
+                    const Icon(Icons.access_time_rounded, size: 15, color: Color(0xff18181B)),
                     const SizedBox(width: 4),
                     Text(
                       req.timeSlot,
                       style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xff0369A1)),
+                          fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xff18181B)),
                     ),
                   ],
                 ),
@@ -6228,7 +7761,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                   ),
                 ),
                 Text(
-                  '₹${req.totalAmount.toStringAsFixed(0)}',
+                  'Rs. ${req.totalAmount.toStringAsFixed(0)}',
                   style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14, color: Colors.green),
                 ),
               ],
@@ -6237,7 +7770,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
           if (req.notes.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
-              '📝 નોંધ: ${req.notes}',
+              'ðŸ“ àª¨à«‹àª‚àª§: ${req.notes}',
               style: TextStyle(
                   fontSize: 11.5, fontStyle: FontStyle.italic, color: Colors.amber.shade900),
             ),
@@ -6255,7 +7788,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: () => _rejectOnlineBookingDirectly(req),
-                  child: const Text('❌ રદ કરો (Reject)',
+                  child: const Text('âŒ àª°àª¦ àª•àª°à«‹ (Reject)',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
               ),
@@ -6264,13 +7797,13 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                 flex: 5,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xff0369A1),
+                    backgroundColor: const Color(0xff18181B),
                     visualDensity: VisualDensity.compact,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: () => _confirmOnlineBookingDirectly(req),
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
-                  label: const Text('✅ કન્ફર્મ & WhatsApp',
+                  label: const Text('âœ… àª•àª¨à«àª«àª°à«àª® & WhatsApp',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
               ),
@@ -6338,10 +7871,10 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
             ),
             if (widget.onOpenOnlineBookings != null) ...[
               IconButton.filledTonal(
-                tooltip: 'Online Bookings (વેબસાઇટ બુકિંગ)',
+                tooltip: 'Online Bookings (àªµà«‡àª¬àª¸àª¾àª‡àªŸ àª¬à«àª•àª¿àª‚àª—)',
                 style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xff0369A1).withOpacity(0.12),
-                  foregroundColor: const Color(0xff0369A1),
+                  backgroundColor: const Color(0xff18181B).withOpacity(0.12),
+                  foregroundColor: const Color(0xff18181B),
                   padding: const EdgeInsets.all(12),
                 ),
                 onPressed: widget.onOpenOnlineBookings,
@@ -6350,10 +7883,10 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
               const SizedBox(width: 8),
             ],
             IconButton.filledTonal(
-              tooltip: 'Refresh Bookings (રીફ્રેશ)',
+              tooltip: 'Refresh Bookings (àª°à«€àª«à«àª°à«‡àª¶)',
               style: IconButton.styleFrom(
                 backgroundColor: Colors.blue.shade50,
-                foregroundColor: const Color(0xff0369A1),
+                foregroundColor: const Color(0xff18181B),
                 padding: const EdgeInsets.all(12),
               ),
               onPressed: () async {
@@ -6361,7 +7894,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text('🔄 ઓનલાઇન બુકિંગ રીફ્રેશ થઈ ગયું!'),
+                      content: Text('ðŸ”„ àª“àª¨àª²àª¾àª‡àª¨ àª¬à«àª•àª¿àª‚àª— àª°à«€àª«à«àª°à«‡àª¶ àª¥àªˆ àª—àª¯à«àª‚!'),
                       duration: Duration(seconds: 1),
                     ),
                   );
@@ -6399,14 +7932,14 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '🔔 ${allPendingRequests.length} નવી ઓનલાઇન બુકિંગ વિનંતી!',
+                        'ðŸ”” ${allPendingRequests.length} àª¨àªµà«€ àª“àª¨àª²àª¾àª‡àª¨ àª¬à«àª•àª¿àª‚àª— àªµàª¿àª¨àª‚àª¤à«€!',
                         style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13.5,
                             color: Colors.amber.shade900),
                       ),
                       Text(
-                        'ગ્રાહક: ${allPendingRequests.first.customerName} (${DateFormat('dd-MMM').format(allPendingRequests.first.bookingDate)} - ${allPendingRequests.first.timeSlot})',
+                        'àª—à«àª°àª¾àª¹àª•: ${allPendingRequests.first.customerName} (${DateFormat('dd-MMM').format(allPendingRequests.first.bookingDate)} - ${allPendingRequests.first.timeSlot})',
                         style: const TextStyle(fontSize: 11.5, color: Colors.black87),
                       ),
                     ],
@@ -6425,7 +7958,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                           DateTime(req.bookingDate.year, req.bookingDate.month);
                     });
                   },
-                  child: const Text('તપાસો', style: TextStyle(fontSize: 12)),
+                  child: const Text('àª¤àªªàª¾àª¸à«‹', style: TextStyle(fontSize: 12)),
                 ),
               ],
             ),
@@ -6448,7 +7981,7 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                 label: 'Range',
                 value: '${rangeAppointments.length}',
                 icon: Icons.date_range,
-                color: const Color(0xff0369A1),
+                color: const Color(0xff18181B),
               ),
             ),
             const SizedBox(width: 8),
@@ -6529,6 +8062,9 @@ class _AppointmentsPageState extends State<_AppointmentsPage> {
                 onConfirm: () => widget.onConfirmAppointment(appointment),
                 onArrived: () => widget.onMarkArrived(appointment),
                 onDelete: () => widget.onDeleteAppointment(appointment),
+                onWhatsApp: widget.onWhatsAppAppointment != null
+                    ? () => widget.onWhatsAppAppointment!(appointment)
+                    : null,
               )),
       ],
     );
@@ -7357,7 +8893,7 @@ class _BookingCalendar extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '$bookedDays booked days • $freeDays free days',
+                      '$bookedDays booked days \u2022 $freeDays free days',
                       style: TextStyle(color: _mutedTextColor(context)),
                     ),
                   ],
@@ -7521,7 +9057,7 @@ class _CalendarDayTile extends StatelessWidget {
                     ? BoxDecoration(
                         color: selected
                             ? Colors.white.withOpacity(0.22)
-                            : const Color(0xff0369A1).withOpacity(0.15),
+                            : const Color(0xff18181B).withOpacity(0.15),
                         borderRadius: BorderRadius.circular(999),
                       )
                     : null,
@@ -7534,7 +9070,7 @@ class _CalendarDayTile extends StatelessWidget {
                       color: selected
                           ? Colors.white
                           : hasBookings
-                              ? const Color(0xff0369A1)
+                              ? const Color(0xff18181B)
                               : const Color(0xff334155),
                       fontWeight: FontWeight.w800,
                       fontSize: 10,
@@ -7552,7 +9088,7 @@ class _CalendarDayTile extends StatelessWidget {
                     style: TextStyle(
                       color: selected
                           ? Colors.white.withOpacity(0.9)
-                          : const Color(0xff0369A1),
+                          : const Color(0xff18181B),
                       fontSize: 8.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -7575,6 +9111,8 @@ class _BillingPage extends StatefulWidget {
     required this.onDeleteBill,
     required this.onShareBill,
     required this.onExportBill,
+    required this.onPrintBill,
+    this.isStaffMode = false,
   });
 
   final List<Bill> bills;
@@ -7583,6 +9121,8 @@ class _BillingPage extends StatefulWidget {
   final ValueChanged<Bill> onDeleteBill;
   final ValueChanged<Bill> onShareBill;
   final ValueChanged<Bill> onExportBill;
+  final ValueChanged<Bill> onPrintBill;
+  final bool isStaffMode;
 
   @override
   State<_BillingPage> createState() => _BillingPageState();
@@ -7617,8 +9157,9 @@ class _BillingPageState extends State<_BillingPage> {
     // Newest first
     filteredBills = [...filteredBills]..sort((a, b) => b.date.compareTo(a.date));
 
-    final totalIncome =
-        filteredBills.fold<double>(0, (total, bill) => total + bill.total);
+    final totalIncome = filteredBills
+        .where((b) => !b.isCancelled)
+        .fold<double>(0, (total, bill) => total + bill.total);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -7683,12 +9224,13 @@ class _BillingPageState extends State<_BillingPage> {
         const SizedBox(height: 16),
         ...filteredBills.map((bill) => _BillTileV2(
               bill: bill,
-              onEdit: () => widget.onEditBill(bill),
-              onDelete: () => widget.onDeleteBill(bill),
+              onEdit: widget.isStaffMode ? null : () => widget.onEditBill(bill),
+              onDelete: widget.isStaffMode ? null : () => widget.onDeleteBill(bill),
               onShare: () => widget.onShareBill(bill),
               onExportPdf: () => widget.onExportBill(bill),
+              onPrint: () => widget.onPrintBill(bill),
             )),
-        if (filteredBills.isNotEmpty) ...[
+        if (filteredBills.isNotEmpty && !widget.isStaffMode) ...[
           const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(20),
@@ -8513,7 +10055,7 @@ class _PurchaseInvoiceTileState extends State<_PurchaseInvoiceTile> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '$date • $time • ${group.paymentMode.label}',
+                              '$date \u2022 $time \u2022 ${group.paymentMode.label}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -8728,7 +10270,7 @@ class _PurchaseInvoiceTileState extends State<_PurchaseInvoiceTile> {
                           icon: const Icon(Icons.edit_outlined, size: 16),
                           label: const Text('Edit Bill'),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: const Color(0xff0369A1),
+                            foregroundColor: const Color(0xff18181B),
                             side: const BorderSide(color: Color(0xffBAE6FD)),
                             visualDensity: VisualDensity.compact,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -9371,7 +10913,7 @@ class _InvestmentTile extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          '$date $time • ${transaction.paymentMode.label}',
+                          '$date $time \u2022 ${transaction.paymentMode.label}',
                           style: TextStyle(
                             color: _mutedTextColor(context),
                             fontSize: 12,
@@ -9450,6 +10992,7 @@ class _ReportsPageState extends State<_ReportsPage> {
   List<Bill> get _filteredBills {
     final now = _selectedDate;
     return widget.bills.where((bill) {
+      if (bill.isCancelled) return false;
       if (_paymentFilter != null && bill.paymentMode != _paymentFilter) {
         return false;
       }
@@ -9912,7 +11455,7 @@ class _ReportsPageState extends State<_ReportsPage> {
             title: 'Reports', subtitle: 'Filter sales by day, month, or year.'),
         const SizedBox(height: 16),
 
-        // ── Filter tabs ──────────────────────────────────────────────────
+        // â”€â”€ Filter tabs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         Container(
           decoration: BoxDecoration(
             color: Colors.grey.shade100,
@@ -9953,7 +11496,7 @@ class _ReportsPageState extends State<_ReportsPage> {
         ),
         const SizedBox(height: 12),
 
-        // ── Period navigator ─────────────────────────────────────────────
+        // â”€â”€ Period navigator â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if (_filterIndex != 3)
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -9993,7 +11536,7 @@ class _ReportsPageState extends State<_ReportsPage> {
         ),
         const SizedBox(height: 16),
 
-        // ── Summary cards ────────────────────────────────────────────────
+        // â”€â”€ Summary cards â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         SegmentedButton<PaymentMode?>(
           segments: const [
             ButtonSegment(
@@ -10046,7 +11589,7 @@ class _ReportsPageState extends State<_ReportsPage> {
         ),
         const SizedBox(height: 24),
 
-        // ── Top customers (Monthly / Yearly only) ────────────────────────
+        // â”€â”€ Top customers (Monthly / Yearly only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if (_filterIndex != 0 && _topCustomers.isNotEmpty) ...[
           _TopCustomersSection(
             topCustomers: _topCustomers,
@@ -10055,7 +11598,7 @@ class _ReportsPageState extends State<_ReportsPage> {
           const SizedBox(height: 24),
         ],
 
-        // ── Bills list ───────────────────────────────────────────────────
+        // â”€â”€ Bills list â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         Row(
           children: [
             const _SectionTitle('Bills'),
@@ -10317,7 +11860,7 @@ class _StatementBillRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${bill.id} • ${bill.paymentMode.label}',
+                  '${bill.id} \u2022 ${bill.paymentMode.label}',
                   style: TextStyle(
                     color: _mutedTextColor(context),
                     fontSize: 11,
@@ -10341,7 +11884,7 @@ class _StatementBillRow extends StatelessWidget {
   }
 }
 
-// ── Top Customers Section ─────────────────────────────────────────────────────
+// â”€â”€ Top Customers Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _TopCustomersSection extends StatelessWidget {
   final List<MapEntry<String, double>> topCustomers;
@@ -10373,7 +11916,7 @@ class _TopCustomersSection extends StatelessWidget {
         ),
         const SizedBox(height: 8),
 
-        // ── #1 Highlighted card ──────────────────────────────────────────
+        // â”€â”€ #1 Highlighted card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(16),
@@ -10453,7 +11996,7 @@ class _TopCustomersSection extends StatelessWidget {
           ),
         ),
 
-        // ── Remaining top customers (up to rank 5) ───────────────────────
+        // â”€â”€ Remaining top customers (up to rank 5) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if (showFull) ...[
           const SizedBox(height: 8),
           ...topCustomers.skip(1).take(4).toList().asMap().entries.map((e) {
@@ -10530,7 +12073,11 @@ class _SettingsPage extends StatefulWidget {
     required this.onRestore,
     required this.onShareLocalBackup,
     required this.onImportLocalBackup,
+    required this.onCloudBackup,
+    required this.onCloudRestore,
     required this.onCleanPhoneFromNotes,
+    this.onDownloadApp,
+    this.onLogout,
   });
 
   final _ShopSettings settings;
@@ -10540,7 +12087,11 @@ class _SettingsPage extends StatefulWidget {
   final Future<String> Function() onRestore;
   final Future<String> Function() onShareLocalBackup;
   final Future<String> Function() onImportLocalBackup;
+  final Future<String> Function() onCloudBackup;
+  final Future<String> Function() onCloudRestore;
   final Future<int> Function() onCleanPhoneFromNotes;
+  final VoidCallback? onDownloadApp;
+  final VoidCallback? onLogout;
 
   @override
   State<_SettingsPage> createState() => _SettingsPageState();
@@ -10548,6 +12099,7 @@ class _SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<_SettingsPage> {
   late final TextEditingController _parlourController;
+  late final TextEditingController _taglineController;
   late final TextEditingController _ownerController;
   late final TextEditingController _phoneController;
   late final TextEditingController _addressController;
@@ -10555,9 +12107,26 @@ class _SettingsPageState extends State<_SettingsPage> {
   late final TextEditingController _closingController;
   late final TextEditingController _backupEmailController;
   late final TextEditingController _footerController;
+  late final TextEditingController _billPrefixController;
+  late final TextEditingController _billStartController;
+  late final TextEditingController _bankNameController;
+  late final TextEditingController _bankHolderController;
+  late final TextEditingController _bankAcctController;
+  late final TextEditingController _bankIfscController;
+  late final TextEditingController _upiIdController;
   late final TextEditingController _greenApiUrlController;
   late final TextEditingController _greenApiInstanceController;
   late final TextEditingController _greenApiTokenController;
+  late final TextEditingController _ownerPinController;
+  late final TextEditingController _staffPinController;
+  late String _logoPath;
+  late String _billFormatStyle;
+  late bool _showShopPhoneOnBill;
+  late bool _showShopAddressOnBill;
+  late bool _showPaymentModeOnBill;
+  late bool _showBankDetailsOnBill;
+  late bool _showQrOnBill;
+  late bool _staffLoginEnabled;
   late bool _bookingReminderEnabled;
   late int _reminderMinutes;
   late bool _autoBackupEnabled;
@@ -10569,6 +12138,8 @@ class _SettingsPageState extends State<_SettingsPage> {
     super.initState();
     _parlourController =
         TextEditingController(text: widget.settings.parlourName);
+    _taglineController =
+        TextEditingController(text: widget.settings.shopTagline);
     _ownerController = TextEditingController(text: widget.settings.ownerName);
     _phoneController = TextEditingController(text: widget.settings.shopPhone);
     _addressController =
@@ -10581,12 +12152,37 @@ class _SettingsPageState extends State<_SettingsPage> {
         TextEditingController(text: widget.settings.backupEmail);
     _footerController =
         TextEditingController(text: widget.settings.invoiceFooter);
+    _billPrefixController =
+        TextEditingController(text: widget.settings.billPrefix);
+    _billStartController = TextEditingController(
+        text: widget.settings.billStartNumber.toString());
+    _bankNameController =
+        TextEditingController(text: widget.settings.bankName);
+    _bankHolderController =
+        TextEditingController(text: widget.settings.bankAccountHolder);
+    _bankAcctController =
+        TextEditingController(text: widget.settings.bankAccountNumber);
+    _bankIfscController =
+        TextEditingController(text: widget.settings.bankIfsc);
+    _upiIdController = TextEditingController(text: widget.settings.upiId);
     _greenApiUrlController =
         TextEditingController(text: widget.settings.greenApiUrl);
     _greenApiInstanceController =
         TextEditingController(text: widget.settings.greenApiInstanceId);
     _greenApiTokenController =
         TextEditingController(text: widget.settings.greenApiToken);
+    _ownerPinController =
+        TextEditingController(text: widget.settings.ownerPin);
+    _staffPinController =
+        TextEditingController(text: widget.settings.staffPin);
+    _logoPath = widget.settings.logoPath;
+    _billFormatStyle = widget.settings.billFormatStyle;
+    _showShopPhoneOnBill = widget.settings.showShopPhoneOnBill;
+    _showShopAddressOnBill = widget.settings.showShopAddressOnBill;
+    _showPaymentModeOnBill = widget.settings.showPaymentModeOnBill;
+    _showBankDetailsOnBill = widget.settings.showBankDetailsOnBill;
+    _showQrOnBill = widget.settings.showQrOnBill;
+    _staffLoginEnabled = widget.settings.staffLoginEnabled;
     _bookingReminderEnabled = widget.settings.bookingReminderEnabled;
     _reminderMinutes = widget.settings.reminderMinutes;
     _autoBackupEnabled = widget.settings.autoBackupEnabled;
@@ -10596,6 +12192,7 @@ class _SettingsPageState extends State<_SettingsPage> {
   @override
   void dispose() {
     _parlourController.dispose();
+    _taglineController.dispose();
     _ownerController.dispose();
     _phoneController.dispose();
     _addressController.dispose();
@@ -10603,10 +12200,110 @@ class _SettingsPageState extends State<_SettingsPage> {
     _closingController.dispose();
     _backupEmailController.dispose();
     _footerController.dispose();
+    _billPrefixController.dispose();
+    _billStartController.dispose();
+    _bankNameController.dispose();
+    _bankHolderController.dispose();
+    _bankAcctController.dispose();
+    _bankIfscController.dispose();
+    _upiIdController.dispose();
     _greenApiUrlController.dispose();
     _greenApiInstanceController.dispose();
     _greenApiTokenController.dispose();
+    _ownerPinController.dispose();
+    _staffPinController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickLogoImage() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+    setState(() => _logoPath = picked.path);
+  }
+
+  void _applyScannedQrValue(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+
+    String extractedUpi = '';
+    String extractedName = '';
+
+    if (trimmed.toLowerCase().startsWith('upi://')) {
+      final uri = Uri.tryParse(trimmed);
+      if (uri != null) {
+        extractedUpi = uri.queryParameters['pa']?.trim() ?? '';
+        extractedName = uri.queryParameters['pn']?.trim() ?? '';
+      }
+    } else if (trimmed.contains('@')) {
+      extractedUpi = trimmed;
+    }
+
+    if (extractedUpi.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Scanned QR: $trimmed (No UPI ID found)'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _upiIdController.text = extractedUpi;
+      if (extractedName.isNotEmpty && _bankHolderController.text.trim().isEmpty) {
+        _bankHolderController.text = extractedName;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('UPI ID updated: $extractedUpi'),
+        backgroundColor: Colors.green,
+      ),
+    );
+  }
+
+  Future<void> _scanQrWithCamera() async {
+    final result = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const UpiQrScannerPage()),
+    );
+    if (result != null && mounted) {
+      _applyScannedQrValue(result);
+    }
+  }
+
+  Future<void> _scanQrFromGallery() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+
+    final controller = MobileScannerController();
+    try {
+      final capture = await controller.analyzeImage(picked.path);
+      final rawValue = capture?.barcodes.firstOrNull?.rawValue;
+      if (!mounted) return;
+      if (rawValue == null || rawValue.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not detect a QR code in that image.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      _applyScannedQrValue(rawValue);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('QR scan failed: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      await controller.dispose();
+    }
   }
 
   @override
@@ -10616,15 +12313,92 @@ class _SettingsPageState extends State<_SettingsPage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        _Header(title: 'Settings', subtitle: 'Manage shop preferences.'),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            const Expanded(
+              child: _Header(
+                title: 'Settings',
+                subtitle: 'Manage shop preferences.',
+              ),
+            ),
+            if (widget.onDownloadApp != null) ...[
+              OutlinedButton.icon(
+                onPressed: widget.onDownloadApp,
+                icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                label: const Text('Download App'),
+              ),
+              const SizedBox(width: 8),
+            ],
+            if (widget.onLogout != null)
+              OutlinedButton.icon(
+                onPressed: widget.onLogout,
+                icon: const Icon(Icons.logout_rounded, size: 18),
+                label: const Text('Logout'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade700,
+                  side: BorderSide(color: Colors.red.shade300),
+                ),
+              ),
+          ],
+        ),
         const SizedBox(height: 16),
         _SettingsSection(
-          title: 'Shop Details',
+          title: 'Shop Details & Branding',
           icon: Icons.storefront_outlined,
           children: [
+            Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: _logoPath.trim().isNotEmpty && !kIsWeb
+                      ? Image.file(
+                          File(_logoPath.trim()),
+                          width: 56,
+                          height: 56,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => CircleAvatar(
+                            radius: 28,
+                            child: const Icon(Icons.spa_rounded),
+                          ),
+                        )
+                      : const CircleAvatar(
+                          radius: 28,
+                          child: Icon(Icons.spa_rounded),
+                        ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _pickLogoImage,
+                        icon: const Icon(Icons.image_outlined, size: 18),
+                        label: Text(
+                            _logoPath.isEmpty ? 'Choose Logo' : 'Change Logo'),
+                      ),
+                      if (_logoPath.isNotEmpty)
+                        TextButton(
+                          onPressed: () => setState(() => _logoPath = ''),
+                          child: const Text('Remove'),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
             TextField(
               controller: _parlourController,
               decoration: const InputDecoration(labelText: 'Parlour name'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _taglineController,
+              decoration:
+                  const InputDecoration(labelText: 'Tagline / Subtitle'),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -10722,14 +12496,264 @@ class _SettingsPageState extends State<_SettingsPage> {
         ),
         const SizedBox(height: 16),
         _SettingsSection(
-          title: 'Bills',
+          title: 'Bill Format & Numbering (4x5 Receipt)',
           icon: Icons.receipt_long_outlined,
           children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _billPrefixController,
+                    decoration: const InputDecoration(
+                      labelText: 'Bill Prefix',
+                      hintText: 'e.g. BILL-, INV-',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _billStartController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Start Number',
+                      hintText: '1',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: _billFormatStyle,
+              decoration:
+                  const InputDecoration(labelText: 'Receipt Format Style'),
+              items: const [
+                DropdownMenuItem(value: 'classic', child: Text('Classic (Centered)')),
+                DropdownMenuItem(value: 'modern', child: Text('Modern (Banner Header)')),
+                DropdownMenuItem(value: 'compact', child: Text('Compact (Minimal)')),
+              ],
+              onChanged: (val) {
+                if (val != null) setState(() => _billFormatStyle = val);
+              },
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show Shop Phone on Bill'),
+              value: _showShopPhoneOnBill,
+              onChanged: (v) => setState(() => _showShopPhoneOnBill = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show Shop Address on Bill'),
+              value: _showShopAddressOnBill,
+              onChanged: (v) => setState(() => _showShopAddressOnBill = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show Payment Mode on Bill'),
+              value: _showPaymentModeOnBill,
+              onChanged: (v) => setState(() => _showPaymentModeOnBill = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show Bank Details on Bill'),
+              value: _showBankDetailsOnBill,
+              onChanged: (v) => setState(() => _showBankDetailsOnBill = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show Dynamic UPI QR Code on Bill'),
+              value: _showQrOnBill,
+              onChanged: (v) => setState(() => _showQrOnBill = v),
+            ),
+            const SizedBox(height: 8),
             TextField(
               controller: _footerController,
               maxLines: 2,
-              decoration: const InputDecoration(labelText: 'PDF bill footer'),
+              decoration: const InputDecoration(labelText: 'Receipt Footer Note'),
             ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _SettingsSection(
+          title: 'Bank Details & UPI QR Scanner',
+          icon: Icons.qr_code_scanner_rounded,
+          children: [
+            Text(
+              'Scan your UPI QR code or enter Bank/UPI details. The QR code will auto-fill the bill amount on every 4x5 receipt.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: _mutedTextColor(context),
+                  ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _scanQrWithCamera,
+                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                    label: const Text('Scan QR (Camera)'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _scanQrFromGallery,
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: const Text('From Gallery'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _upiIdController,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'UPI ID (for Dynamic Bill QR)',
+                hintText: 'e.g. parlourname@okicici',
+                prefixIcon: Icon(Icons.alternate_email_rounded),
+              ),
+            ),
+            if (_upiIdController.text.trim().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: Column(
+                    children: [
+                      QrImageView(
+                        data:
+                            'upi://pay?pa=${Uri.encodeComponent(_upiIdController.text.trim())}&pn=${Uri.encodeComponent(_parlourController.text.trim())}&cu=INR',
+                        size: 110,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _upiIdController.text.trim(),
+                        style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black87),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _bankNameController,
+              decoration: const InputDecoration(labelText: 'Bank Name'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _bankHolderController,
+              decoration:
+                  const InputDecoration(labelText: 'Account Holder Name'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _bankAcctController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Account Number'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _bankIfscController,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'IFSC Code'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _SettingsSection(
+          title: 'Staff Access & Login System',
+          icon: Icons.lock_person_outlined,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Enable Login System'),
+              subtitle: const Text(
+                'Require Owner or Staff PIN when opening the app',
+              ),
+              value: _staffLoginEnabled,
+              onChanged: (value) => setState(() => _staffLoginEnabled = value),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Staff can ONLY create/delete bills, print/share receipts, and add new clients. They cannot edit bills, edit/delete clients, or view income, reports, purchases, bank balance, or settings.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: _mutedTextColor(context),
+                  ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () {
+                showDialog<void>(
+                  context: context,
+                  builder: (_) => AdminAccountManagementDialog(
+                    parlourName: _parlourController.text.trim().isNotEmpty
+                        ? _parlourController.text.trim()
+                        : 'Parlour Pro',
+                  ),
+                );
+              },
+              icon: const Icon(Icons.manage_accounts_outlined, size: 18),
+              label: const Text('Admin & User Management'),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _ownerPinController,
+                    keyboardType: TextInputType.number,
+                    obscureText: true,
+                    maxLength: 10,
+                    decoration: const InputDecoration(
+                      labelText: 'Owner PIN (min 4 digits)',
+                      prefixIcon: Icon(Icons.admin_panel_settings_outlined),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _staffPinController,
+                    keyboardType: TextInputType.number,
+                    obscureText: true,
+                    maxLength: 10,
+                    decoration: const InputDecoration(
+                      labelText: 'Staff PIN (optional)',
+                      prefixIcon: Icon(Icons.badge_outlined),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (widget.onDownloadApp != null) ...[
+              OutlinedButton.icon(
+                onPressed: widget.onDownloadApp,
+                icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                label: const Text('Download App'),
+              ),
+              const SizedBox(width: 8),
+            ],
+            if (widget.onLogout != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: widget.onLogout,
+                icon: const Icon(Icons.logout_rounded),
+                label: const Text('Lock App / Switch Account'),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 16),
@@ -10737,39 +12761,71 @@ class _SettingsPageState extends State<_SettingsPage> {
           title: 'Backup',
           icon: Icons.cloud_done_outlined,
           children: [
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Auto Google backup'),
-              subtitle: Text(
-                googleDriveConfigured
-                    ? 'Backup changes automatically when possible'
-                    : 'Google setup is required before backup can run',
+            if (!kIsWeb) ...[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Auto Google backup'),
+                subtitle: Text(
+                  googleDriveConfigured
+                      ? 'Backup changes automatically when possible'
+                      : 'Google setup is required before backup can run',
+                ),
+                value: _autoBackupEnabled,
+                onChanged: googleDriveConfigured
+                    ? (value) => setState(() => _autoBackupEnabled = value)
+                    : null,
               ),
-              value: _autoBackupEnabled,
-              onChanged: googleDriveConfigured
-                  ? (value) => setState(() => _autoBackupEnabled = value)
-                  : null,
-            ),
-            TextField(
-              controller: _backupEmailController,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(labelText: 'Backup Gmail'),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              googleDriveConfigured
-                  ? 'Google backup stores data privately in the selected Gmail Drive app data.'
-                  : 'Add a Google Web client ID, then rebuild the APK. Local phone data still saves on this device.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: _mutedTextColor(context),
+              TextField(
+                controller: _backupEmailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Backup Gmail'),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                googleDriveConfigured
+                    ? 'Google backup stores data privately in the selected Gmail Drive app data.'
+                    : 'Add a Google Web client ID, then rebuild the APK. Local phone data still saves on this device.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: _mutedTextColor(context),
+                    ),
+              ),
+              const SizedBox(height: 12),
+            ] else ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xff18181B).withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xff18181B).withValues(alpha: 0.25),
                   ),
+                ),
+                child: const Text(
+                  'On Web, your data saves automatically in this browser. Use Share / Download Data Backup and Import Data Backup below to move your data between devices. (Google Drive cloud login is available in the Android app.)',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            FilledButton.tonalIcon(
+              onPressed: _syncing ? null : () => _runSync(widget.onCloudBackup),
+              icon: const Icon(Icons.cloud_upload_outlined),
+              label: Text(_syncing ? 'Please wait...' : 'Save Backup to Cloud'),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _syncing ? null : () => _runSync(widget.onCloudRestore),
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: const Text('Restore Backup from Cloud'),
+            ),
+            const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed:
                   _syncing ? null : () => _runSync(widget.onShareLocalBackup),
               icon: const Icon(Icons.ios_share_outlined),
-              label: Text(_syncing ? 'Please wait...' : 'Share Data Backup'),
+              label: Text(_syncing
+                  ? 'Please wait...'
+                  : (kIsWeb ? 'Download Data Backup (.json)' : 'Share Data Backup')),
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
@@ -10778,37 +12834,39 @@ class _SettingsPageState extends State<_SettingsPage> {
               icon: const Icon(Icons.upload_file_outlined),
               label: const Text('Import Data Backup'),
             ),
-            const SizedBox(height: 12),
-            Text(
-              'Use the same backup Gmail on every phone to move your app data.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: _mutedTextColor(context),
-                  ),
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed:
-                  _syncing ? null : () => _runSync(widget.onConnectGoogle),
-              icon: const Icon(Icons.account_circle_outlined),
-              label: Text(_syncing ? 'Please wait...' : 'Login with Gmail'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _syncing ? null : () => _runSync(widget.onBackup),
-              icon: const Icon(Icons.cloud_upload_outlined),
-              label:
-                  Text(_syncing ? 'Please wait...' : 'Backup to Google Drive'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _syncing ? null : () => _runSync(widget.onRestore),
-              icon: const Icon(Icons.login_outlined),
-              label: const Text('Login with Google & Restore Data'),
-            ),
+            if (!kIsWeb) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Use the same backup Gmail on every phone to move your app data.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: _mutedTextColor(context),
+                    ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed:
+                    _syncing ? null : () => _runSync(widget.onConnectGoogle),
+                icon: const Icon(Icons.account_circle_outlined),
+                label: Text(_syncing ? 'Please wait...' : 'Login with Gmail'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _syncing ? null : () => _runSync(widget.onBackup),
+                icon: const Icon(Icons.cloud_upload_outlined),
+                label: Text(
+                    _syncing ? 'Please wait...' : 'Backup to Google Drive'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _syncing ? null : () => _runSync(widget.onRestore),
+                icon: const Icon(Icons.login_outlined),
+                label: const Text('Login with Google & Restore Data'),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 16),
-        // ── Data cleanup ─────────────────────────────────────────────
+        // â”€â”€ Data cleanup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         OutlinedButton.icon(
           onPressed: _syncing ? null : _runCleanPhoneFromNotes,
           icon: const Icon(Icons.cleaning_services_outlined),
@@ -10824,6 +12882,19 @@ class _SettingsPageState extends State<_SettingsPage> {
           icon: const Icon(Icons.save_outlined),
           label: const Text('Save Settings'),
         ),
+        if (widget.onLogout != null) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: widget.onLogout,
+            icon: const Icon(Icons.logout_rounded),
+            label: const Text('Logout / Lock App'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.red.shade700,
+              side: BorderSide(color: Colors.red.shade300),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+          ),
+        ],
         const SizedBox(height: 32),
       ],
     );
@@ -10832,8 +12903,10 @@ class _SettingsPageState extends State<_SettingsPage> {
   _ShopSettings _currentSettings() {
     return _ShopSettings(
       parlourName: _parlourController.text.trim().isEmpty
-          ? 'Nupur Beauty Parlour'
+          ? 'My Beauty Parlour'
           : _parlourController.text.trim(),
+      shopTagline: _taglineController.text.trim(),
+      logoPath: _logoPath,
       ownerName: _ownerController.text.trim(),
       shopPhone: _phoneController.text.trim(),
       shopAddress: _addressController.text.trim(),
@@ -10852,10 +12925,59 @@ class _SettingsPageState extends State<_SettingsPage> {
           : _greenApiUrlController.text.trim(),
       greenApiInstanceId: _greenApiInstanceController.text.trim(),
       greenApiToken: _greenApiTokenController.text.trim(),
+      billPrefix: _billPrefixController.text.trim(),
+      billStartNumber:
+          int.tryParse(_billStartController.text.trim())?.clamp(1, 999999) ?? 1,
+      billFormatStyle: _billFormatStyle,
+      showShopPhoneOnBill: _showShopPhoneOnBill,
+      showShopAddressOnBill: _showShopAddressOnBill,
+      showPaymentModeOnBill: _showPaymentModeOnBill,
+      showBankDetailsOnBill: _showBankDetailsOnBill,
+      showQrOnBill: _showQrOnBill,
+      bankName: _bankNameController.text.trim(),
+      bankAccountHolder: _bankHolderController.text.trim(),
+      bankAccountNumber: _bankAcctController.text.trim(),
+      bankIfsc: _bankIfscController.text.trim().toUpperCase(),
+      upiId: _upiIdController.text.trim(),
+      setupCompleted: true,
+      staffLoginEnabled: _staffLoginEnabled,
+      ownerPin: _ownerPinController.text.trim(),
+      staffPin: _staffPinController.text.trim(),
     );
   }
 
   Future<void> _saveSettings({bool showMessage = true}) async {
+    final ownerPin = _ownerPinController.text.trim();
+    final staffPin = _staffPinController.text.trim();
+    if (_staffLoginEnabled) {
+      if (ownerPin.length < 4) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Owner PIN must be at least 4 digits.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      if (staffPin.isNotEmpty && staffPin.length < 4) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Staff PIN must be at least 4 digits (or leave empty to disable Staff login).'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      if (staffPin.isNotEmpty && staffPin == ownerPin) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Staff PIN must be different from Owner PIN.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+    }
     await widget.onSave(_currentSettings());
     if (!mounted) return;
     if (showMessage) {
@@ -10959,11 +13081,13 @@ class _SettingsSection extends StatelessWidget {
             children: [
               Icon(icon, color: Theme.of(context).colorScheme.primary),
               const SizedBox(width: 10),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ),
             ],
@@ -11129,17 +13253,20 @@ class _MetricGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: metrics.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 16,
-        mainAxisSpacing: 16,
-        childAspectRatio: 1.3,
-      ),
-      itemBuilder: (context, index) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 700;
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: metrics.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: wide ? 4 : 2,
+            crossAxisSpacing: 16,
+            mainAxisSpacing: 16,
+            childAspectRatio: wide ? 1.45 : 1.3,
+          ),
+          itemBuilder: (context, index) {
         final metric = metrics[index];
         return Material(
           color: _cardColor(context),
@@ -11209,6 +13336,8 @@ class _MetricGrid extends StatelessWidget {
               ),
             ),
           ),
+        );
+          },
         );
       },
     );
@@ -11327,7 +13456,7 @@ class _CustomerTile extends StatelessWidget {
               style:
                   const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
           subtitle: Text(
-              '${customer.phone} • ${customer.note}${customer.referredBy.isNotEmpty ? '\nReferred by: ${customer.referredBy}' : ''}',
+              '${[customer.phone, customer.note].where((s) => s.trim().isNotEmpty).join(' \u2022 ')}${customer.referredBy.isNotEmpty ? '\nReferred by: ${customer.referredBy}' : ''}',
               style: TextStyle(height: 1.4, color: _mutedTextColor(context))),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -11373,6 +13502,7 @@ class _AppointmentTile extends StatelessWidget {
     this.onConfirm,
     this.onArrived,
     this.onDelete,
+    this.onWhatsApp,
   });
 
   final Appointment appointment;
@@ -11380,6 +13510,7 @@ class _AppointmentTile extends StatelessWidget {
   final VoidCallback? onConfirm;
   final VoidCallback? onArrived;
   final VoidCallback? onDelete;
+  final VoidCallback? onWhatsApp;
 
   @override
   Widget build(BuildContext context) {
@@ -11487,6 +13618,15 @@ class _AppointmentTile extends StatelessWidget {
                             icon: const Icon(Icons.event_repeat, size: 18),
                             label: const Text('Reschedule'),
                           ),
+                        if (onWhatsApp != null)
+                          OutlinedButton.icon(
+                            onPressed: onWhatsApp,
+                            icon: const Icon(Icons.chat_outlined, size: 18),
+                            label: const Text('WhatsApp'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.green.shade700,
+                            ),
+                          ),
                         if (onDelete != null)
                           OutlinedButton.icon(
                             onPressed: onDelete,
@@ -11562,6 +13702,7 @@ class _BillTileV2 extends StatefulWidget {
     this.onDelete,
     this.onShare,
     this.onExportPdf,
+    this.onPrint,
   });
 
   final Bill bill;
@@ -11569,6 +13710,7 @@ class _BillTileV2 extends StatefulWidget {
   final VoidCallback? onDelete;
   final VoidCallback? onShare;
   final VoidCallback? onExportPdf;
+  final VoidCallback? onPrint;
 
   @override
   State<_BillTileV2> createState() => _BillTileV2State();
@@ -11584,7 +13726,7 @@ class _BillTileV2State extends State<_BillTileV2> {
         '${bill.date.day.toString().padLeft(2, '0')}/${bill.date.month.toString().padLeft(2, '0')}/${bill.date.year}';
     final time = TimeOfDay.fromDateTime(bill.date).format(context);
     final isDark = _isDarkMode(context);
-    const accentBlue = Color(0xff0369A1);
+    const accentBlue = Color(0xff18181B);
     final cardBackground = _cardColor(context);
     final borderColor = isDark
         ? Colors.white.withValues(alpha: 0.08)
@@ -11703,7 +13845,7 @@ class _BillTileV2State extends State<_BillTileV2> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '$date • $time • ${bill.paymentMode.label}',
+                              '$date \u2022 $time \u2022 ${bill.paymentMode.label}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -11895,6 +14037,21 @@ class _BillTileV2State extends State<_BillTileV2> {
                                   ),
                                 );
 
+                          final printBtn = widget.onPrint == null
+                              ? null
+                              : OutlinedButton.icon(
+                                  onPressed: widget.onPrint,
+                                  icon: const Icon(Icons.print_outlined, size: 15),
+                                  label: const Text('Print 4x5'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: accentBlue,
+                                    side: const BorderSide(color: Color(0xffBAE6FD)),
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  ),
+                                );
+
                           final deleteBtn = widget.onDelete == null
                               ? null
                               : OutlinedButton.icon(
@@ -11910,7 +14067,7 @@ class _BillTileV2State extends State<_BillTileV2> {
                                   ),
                                 );
 
-                          final hasLeftActions = pdfBtn != null || shareBtn != null;
+                          final hasLeftActions = pdfBtn != null || shareBtn != null || printBtn != null;
                           final hasRightActions = editBtn != null || deleteBtn != null;
 
                           // If wide enough (e.g. tablet / landscape), keep single row with Spacer
@@ -11918,6 +14075,7 @@ class _BillTileV2State extends State<_BillTileV2> {
                             return Row(
                               children: [
                                 if (pdfBtn != null) ...[pdfBtn, const SizedBox(width: 8)],
+                                if (printBtn != null) ...[printBtn, const SizedBox(width: 8)],
                                 if (shareBtn != null) shareBtn,
                                 const Spacer(),
                                 if (editBtn != null) ...[editBtn, const SizedBox(width: 8)],
@@ -11936,6 +14094,7 @@ class _BillTileV2State extends State<_BillTileV2> {
                                   runSpacing: 6,
                                   children: [
                                     if (pdfBtn != null) pdfBtn,
+                                    if (printBtn != null) printBtn,
                                     if (shareBtn != null) shareBtn,
                                   ],
                                 ),
@@ -11995,7 +14154,7 @@ class _BillTile extends StatelessWidget {
           title: Text(
               '${bill.id} - ${bill.customerName} (${bill.paymentMode.label})'),
           subtitle: Text(
-              '${bill.date.day.toString().padLeft(2, '0')}/${bill.date.month.toString().padLeft(2, '0')}/${bill.date.year} • ${bill.services.join(', ')}'),
+              '${bill.date.day.toString().padLeft(2, '0')}/${bill.date.month.toString().padLeft(2, '0')}/${bill.date.year} \u2022 ${bill.services.join(', ')}'),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -12335,7 +14494,7 @@ class _AppointmentDialogState extends State<_AppointmentDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // ── Customer field: type or select ──────────────────────────
+          // â”€â”€ Customer field: type or select â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -12800,21 +14959,7 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
               textInputAction: TextInputAction.next,
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Items',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: _addItemRow,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add Item'),
-                ),
-              ],
-            ),
+            const Align(alignment: Alignment.centerLeft, child: Text('Items', style: TextStyle(fontWeight: FontWeight.w800))),
             const SizedBox(height: 8),
             ..._items.asMap().entries.map((entry) {
               final index = entry.key;
@@ -12892,7 +15037,15 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
                 ),
               );
             }),
-            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _addItemRow,
+                icon: const Icon(Icons.add),
+                label: const Text('Add Item'),
+              ),
+            ),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
@@ -13476,7 +15629,7 @@ class _BillDialogState extends State<_BillDialog> {
     final textDark = isDark ? Colors.white : const Color(0xff0F172A);
     final textMuted = isDark ? const Color(0xff94A3B8) : const Color(0xff64748B);
     final borderColor = isDark ? const Color(0xff334155) : const Color(0xffE2E8F0);
-    const brandBlue = Color(0xff0369A1);
+    const brandBlue = Color(0xff18181B);
     final mediaQuery = MediaQuery.of(context);
     final viewInsets = mediaQuery.viewInsets;
 
@@ -13530,7 +15683,7 @@ class _BillDialogState extends State<_BillDialog> {
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
                         gradient: const LinearGradient(
-                          colors: [Color(0xff0A3663), Color(0xff0369A1)],
+                          colors: [Color(0xff0A3663), Color(0xff18181B)],
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                         ),
@@ -13616,7 +15769,7 @@ class _BillDialogState extends State<_BillDialog> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
                   children: [
-                    // ── Client Section ──
+                    // â”€â”€ Client Section â”€â”€
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -13799,7 +15952,7 @@ class _BillDialogState extends State<_BillDialog> {
 
                     const SizedBox(height: 14),
 
-                    // ── Date & Time Row ──
+                    // â”€â”€ Date & Time Row â”€â”€
                     Row(
                       children: [
                         Expanded(
@@ -13880,7 +16033,7 @@ class _BillDialogState extends State<_BillDialog> {
 
                     const SizedBox(height: 18),
 
-                    // ── Services Header & Search ──
+                    // â”€â”€ Services Header & Search â”€â”€
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -13944,7 +16097,7 @@ class _BillDialogState extends State<_BillDialog> {
                         ),
                       ),
 
-                    // ── Services Square Grid ──
+                    // â”€â”€ Services Square Grid â”€â”€
                     GridView.builder(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
@@ -13953,7 +16106,7 @@ class _BillDialogState extends State<_BillDialog> {
                         crossAxisCount: 2,
                         crossAxisSpacing: 10,
                         mainAxisSpacing: 10,
-                        childAspectRatio: 1.08,
+                        childAspectRatio: 1.45,
                       ),
                       itemBuilder: (context, index) {
                         final service = displayedServices[index];
@@ -14261,7 +16414,7 @@ class _ServiceSquareCardState extends State<_ServiceSquareCard> {
 
   @override
   Widget build(BuildContext context) {
-    const brandBlue = Color(0xff0369A1);
+    const brandBlue = Color(0xff18181B);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final livePrice =
         double.tryParse(widget.priceController.text) ?? widget.service.price;
@@ -14277,7 +16430,7 @@ class _ServiceSquareCardState extends State<_ServiceSquareCard> {
       duration: const Duration(milliseconds: 180),
       decoration: BoxDecoration(
         color: widget.isSelected
-            ? (isDark ? const Color(0xff0C2A4A) : const Color(0xffF0F7FF))
+            ? (isDark ? const Color(0xff0C2A4A) : const Color(0xffF6F7FB))
             : cardBg,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
@@ -14378,7 +16531,7 @@ class _ServiceSquareCardState extends State<_ServiceSquareCard> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      '₹${widget.service.price.toStringAsFixed(0)}',
+                      'Rs. ${widget.service.price.toStringAsFixed(0)}',
                       style: const TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w800,
@@ -14413,11 +16566,11 @@ class _ServiceSquareCardState extends State<_ServiceSquareCard> {
                         const Padding(
                           padding: EdgeInsets.only(left: 6),
                           child: Text(
-                            '₹',
+                            'Rs.',
                             style: TextStyle(
                               color: brandBlue,
                               fontWeight: FontWeight.w900,
-                              fontSize: 13,
+                              fontSize: 12,
                             ),
                           ),
                         ),
@@ -14476,516 +16629,6 @@ class _ServiceSquareCardState extends State<_ServiceSquareCard> {
   }
 }
 
-class Customer {
-  const Customer(this.id, this.name, this.phone, this.note,
-      {this.referredBy = ''});
-
-  final String id;
-  final String name;
-  final String phone;
-  final String note;
-  final String referredBy;
-
-  Customer copyWith({String? referredBy}) {
-    return Customer(id, name, phone, note,
-        referredBy: referredBy ?? this.referredBy);
-  }
-
-  factory Customer.fromJson(Map<String, dynamic> json) {
-    return Customer(
-      json['id'] as String? ?? '',
-      json['name'] as String? ?? '',
-      json['phone'] as String? ?? '',
-      json['note'] as String? ?? '',
-      referredBy: json['referredBy'] as String? ?? '',
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'name': name,
-      'phone': phone,
-      'note': note,
-      'referredBy': referredBy,
-    };
-  }
-}
-
-class _CustomerImportColumns {
-  const _CustomerImportColumns({
-    required this.name,
-    required this.phone,
-    required this.note,
-    required this.referredBy,
-  });
-
-  final int name;
-  final int phone;
-  final int note;
-  final int referredBy;
-
-  _CustomerImportColumns copyWith({
-    int? name,
-    int? phone,
-    int? note,
-    int? referredBy,
-  }) {
-    return _CustomerImportColumns(
-      name: name ?? this.name,
-      phone: phone ?? this.phone,
-      note: note ?? this.note,
-      referredBy: referredBy ?? this.referredBy,
-    );
-  }
-}
-
-class ParlourService {
-  const ParlourService(
-      this.name, this.category, this.price, this.durationMinutes);
-
-  final String name;
-  final String category;
-  final double price;
-  final int durationMinutes;
-
-  factory ParlourService.fromJson(Map<String, dynamic> json) {
-    return ParlourService(
-      json['name'] as String? ?? '',
-      json['category'] as String? ?? '',
-      (json['price'] as num?)?.toDouble() ?? 0,
-      (json['durationMinutes'] as num?)?.toInt() ?? 0,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'name': name,
-      'category': category,
-      'price': price,
-      'durationMinutes': durationMinutes,
-    };
-  }
-}
-
-class Appointment {
-  const Appointment(
-    this.customerName,
-    this.serviceName,
-    this.date,
-    this.time,
-    this.status, [
-    this.confirmationPollId,
-  ]);
-
-  final String customerName;
-  final String serviceName;
-  final DateTime date;
-  final TimeOfDay time;
-  final String status;
-  final String? confirmationPollId;
-
-  factory Appointment.fromJson(Map<String, dynamic> json) {
-    return Appointment(
-      json['customerName'] as String? ?? '',
-      json['serviceName'] as String? ?? '',
-      DateTime.tryParse(json['date'] as String? ?? '') ?? DateTime.now(),
-      TimeOfDay(
-        hour: (json['hour'] as num?)?.toInt() ?? 0,
-        minute: (json['minute'] as num?)?.toInt() ?? 0,
-      ),
-      json['status'] as String? ?? 'Pending',
-      json['confirmationPollId'] as String?,
-    );
-  }
-
-  Appointment copyWith({
-    String? customerName,
-    String? serviceName,
-    DateTime? date,
-    TimeOfDay? time,
-    String? status,
-    String? confirmationPollId,
-  }) {
-    return Appointment(
-      customerName ?? this.customerName,
-      serviceName ?? this.serviceName,
-      date ?? this.date,
-      time ?? this.time,
-      status ?? this.status,
-      confirmationPollId ?? this.confirmationPollId,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'customerName': customerName,
-      'serviceName': serviceName,
-      'date': date.toIso8601String(),
-      'hour': time.hour,
-      'minute': time.minute,
-      'status': status,
-      'confirmationPollId': confirmationPollId,
-    };
-  }
-}
-
-class PurchaseItem {
-  const PurchaseItem({
-    required this.id,
-    required this.invoiceId,
-    required this.itemName,
-    required this.dealer,
-    required this.unitPrice,
-    required this.quantity,
-    required this.dateTime,
-    required this.paymentMode,
-  });
-
-  final String id;
-  final String invoiceId;
-  final String itemName;
-  final String dealer;
-  final double unitPrice;
-  final double quantity;
-  final DateTime dateTime;
-  final PaymentMode paymentMode;
-
-  double get total => unitPrice * quantity;
-
-  factory PurchaseItem.fromJson(Map<String, dynamic> json) {
-    return PurchaseItem(
-      id: json['id'] as String? ?? '',
-      invoiceId:
-          json['invoiceId'] as String? ?? (json['id'] as String? ?? 'PI-001'),
-      itemName: json['itemName'] as String? ?? '',
-      dealer: json['dealer'] as String? ?? '',
-      unitPrice: (json['unitPrice'] as num?)?.toDouble() ?? 0,
-      quantity: (json['quantity'] as num?)?.toDouble() ?? 0,
-      dateTime: DateTime.tryParse(json['dateTime'] as String? ?? '') ??
-          DateTime.now(),
-      paymentMode: PaymentMode.values.firstWhere(
-        (mode) => mode.name == json['paymentMode'],
-        orElse: () => PaymentMode.cash,
-      ),
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'invoiceId': invoiceId,
-      'itemName': itemName,
-      'dealer': dealer,
-      'unitPrice': unitPrice,
-      'quantity': quantity,
-      'dateTime': dateTime.toIso8601String(),
-      'paymentMode': paymentMode.name,
-    };
-  }
-}
-
-enum PaymentMode { cash, online }
-
-extension PaymentModeLabel on PaymentMode {
-  String get label {
-    switch (this) {
-      case PaymentMode.cash:
-        return 'Cash';
-      case PaymentMode.online:
-        return 'Online';
-    }
-  }
-}
-
-enum InvestmentType { credit, debit }
-
-extension InvestmentTypeLabel on InvestmentType {
-  String get label {
-    switch (this) {
-      case InvestmentType.credit:
-        return 'Invest (Credit)';
-      case InvestmentType.debit:
-        return 'Debit';
-    }
-  }
-
-  String get shortLabel {
-    switch (this) {
-      case InvestmentType.credit:
-        return 'Credit';
-      case InvestmentType.debit:
-        return 'Debit';
-    }
-  }
-}
-
-class InvestmentTransaction {
-  const InvestmentTransaction({
-    required this.id,
-    required this.title,
-    required this.amount,
-    required this.type,
-    required this.paymentMode,
-    required this.dateTime,
-    this.note = '',
-  });
-
-  final String id;
-  final String title;
-  final double amount;
-  final InvestmentType type;
-  final PaymentMode paymentMode;
-  final DateTime dateTime;
-  final String note;
-
-  factory InvestmentTransaction.fromJson(Map<String, dynamic> json) {
-    return InvestmentTransaction(
-      id: json['id'] as String? ?? '',
-      title: json['title'] as String? ?? '',
-      amount: (json['amount'] as num?)?.toDouble() ?? 0,
-      type: InvestmentType.values.firstWhere(
-        (e) => e.name == json['type'],
-        orElse: () => InvestmentType.credit,
-      ),
-      paymentMode: PaymentMode.values.firstWhere(
-        (mode) => mode.name == json['paymentMode'],
-        orElse: () => PaymentMode.cash,
-      ),
-      dateTime: DateTime.tryParse(json['dateTime'] as String? ?? '') ??
-          DateTime.now(),
-      note: json['note'] as String? ?? '',
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'title': title,
-      'amount': amount,
-      'type': type.name,
-      'paymentMode': paymentMode.name,
-      'dateTime': dateTime.toIso8601String(),
-      'note': note,
-    };
-  }
-
-  InvestmentTransaction copyWith({
-    String? id,
-    String? title,
-    double? amount,
-    InvestmentType? type,
-    PaymentMode? paymentMode,
-    DateTime? dateTime,
-    String? note,
-  }) {
-    return InvestmentTransaction(
-      id: id ?? this.id,
-      title: title ?? this.title,
-      amount: amount ?? this.amount,
-      type: type ?? this.type,
-      paymentMode: paymentMode ?? this.paymentMode,
-      dateTime: dateTime ?? this.dateTime,
-      note: note ?? this.note,
-    );
-  }
-}
-
-enum BankTransactionType {
-  credit,
-  debit;
-
-  String get label => this == BankTransactionType.credit ? 'Credit (જમા)' : 'Debit (ઉપાડ)';
-}
-
-class BankTransaction {
-  const BankTransaction({
-    required this.id,
-    required this.type,
-    required this.amount,
-    required this.title,
-    this.note = '',
-    required this.dateTime,
-  });
-
-  final String id;
-  final BankTransactionType type;
-  final double amount;
-  final String title;
-  final String note;
-  final DateTime dateTime;
-
-  factory BankTransaction.fromJson(Map<String, dynamic> json) {
-    return BankTransaction(
-      id: json['id'] as String? ?? '',
-      type: (json['type'] as String?) == 'debit'
-          ? BankTransactionType.debit
-          : BankTransactionType.credit,
-      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
-      title: json['title'] as String? ?? '',
-      note: json['note'] as String? ?? '',
-      dateTime: DateTime.tryParse(json['dateTime'] as String? ?? '') ?? DateTime.now(),
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'type': type.name,
-      'amount': amount,
-      'title': title,
-      'note': note,
-      'dateTime': dateTime.toIso8601String(),
-    };
-  }
-
-  BankTransaction copyWith({
-    String? id,
-    BankTransactionType? type,
-    double? amount,
-    String? title,
-    String? note,
-    DateTime? dateTime,
-  }) {
-    return BankTransaction(
-      id: id ?? this.id,
-      type: type ?? this.type,
-      amount: amount ?? this.amount,
-      title: title ?? this.title,
-      note: note ?? this.note,
-      dateTime: dateTime ?? this.dateTime,
-    );
-  }
-}
-
-class BankAccount {
-  const BankAccount({
-    required this.id,
-    required this.bankName,
-    this.openingBalance = 0.0,
-    this.accountNumber = '',
-    this.note = '',
-    required this.updatedAt,
-    this.transactions = const [],
-  });
-
-  final String id;
-  final String bankName;
-  final double openingBalance;
-  final String accountNumber;
-  final String note;
-  final DateTime updatedAt;
-  final List<BankTransaction> transactions;
-
-  double get totalCredit => transactions
-      .where((t) => t.type == BankTransactionType.credit)
-      .fold(0.0, (sum, t) => sum + t.amount);
-
-  double get totalDebit => transactions
-      .where((t) => t.type == BankTransactionType.debit)
-      .fold(0.0, (sum, t) => sum + t.amount);
-
-  double get balance => openingBalance + totalCredit - totalDebit;
-
-  factory BankAccount.fromJson(Map<String, dynamic> json) {
-    final rawTx = json['transactions'] as List? ?? [];
-    final txList = rawTx
-        .whereType<Map>()
-        .map((e) => BankTransaction.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
-
-    return BankAccount(
-      id: json['id'] as String? ?? '',
-      bankName: json['bankName'] as String? ?? '',
-      openingBalance: (json['openingBalance'] ?? json['balance'] as num?)?.toDouble() ?? 0.0,
-      accountNumber: json['accountNumber'] as String? ?? '',
-      note: json['note'] as String? ?? '',
-      updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ?? DateTime.now(),
-      transactions: txList,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'bankName': bankName,
-      'openingBalance': openingBalance,
-      'balance': balance,
-      'accountNumber': accountNumber,
-      'note': note,
-      'updatedAt': updatedAt.toIso8601String(),
-      'transactions': transactions.map((t) => t.toJson()).toList(),
-    };
-  }
-
-  BankAccount copyWith({
-    String? id,
-    String? bankName,
-    double? openingBalance,
-    String? accountNumber,
-    String? note,
-    DateTime? updatedAt,
-    List<BankTransaction>? transactions,
-  }) {
-    return BankAccount(
-      id: id ?? this.id,
-      bankName: bankName ?? this.bankName,
-      openingBalance: openingBalance ?? this.openingBalance,
-      accountNumber: accountNumber ?? this.accountNumber,
-      note: note ?? this.note,
-      updatedAt: updatedAt ?? this.updatedAt,
-      transactions: transactions ?? this.transactions,
-    );
-  }
-}
-
-
-
-class Bill {
-  const Bill(this.id, this.customerName, this.services, this.total, this.date,
-      [this.paymentMode = PaymentMode.cash, this.servicePrices = const {}]);
-  final String id;
-  final String customerName;
-  final List<String> services;
-  final double total;
-  final DateTime date;
-  final PaymentMode paymentMode;
-  final Map<String, double> servicePrices; // service name → price
-
-  factory Bill.fromJson(Map<String, dynamic> json) {
-    final pricesRaw = json['servicePrices'];
-    final Map<String, double> prices = {};
-    if (pricesRaw is Map) {
-      pricesRaw.forEach((k, v) {
-        if (v is num) prices[k.toString()] = v.toDouble();
-      });
-    }
-    return Bill(
-      json['id'] as String? ?? '',
-      json['customerName'] as String? ?? '',
-      (json['services'] as List? ?? []).whereType<String>().toList(),
-      (json['total'] as num?)?.toDouble() ?? 0,
-      DateTime.tryParse(json['date'] as String? ?? '') ?? DateTime.now(),
-      PaymentMode.values.firstWhere(
-        (mode) => mode.name == json['paymentMode'],
-        orElse: () => PaymentMode.cash,
-      ),
-      prices,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'customerName': customerName,
-      'services': services,
-      'total': total,
-      'date': date.toIso8601String(),
-      'paymentMode': paymentMode.name,
-      'servicePrices': servicePrices,
-    };
-  }
-}
 
 class _Metric {
   const _Metric(
@@ -15025,12 +16668,14 @@ class _CustomerDetailsPage extends StatefulWidget {
     required this.bills,
     required this.onUpdated,
     this.onAddBill,
+    this.isStaffMode = false,
   });
 
   final Customer customer;
   final List<Bill> bills;
   final Future<void> Function(Customer customer) onUpdated;
   final VoidCallback? onAddBill;
+  final bool isStaffMode;
 
   @override
   State<_CustomerDetailsPage> createState() => _CustomerDetailsPageState();
@@ -15067,23 +16712,26 @@ class _CustomerDetailsPageState extends State<_CustomerDetailsPage> {
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
 
-    final totalSpent = customerBills.fold<double>(0, (sum, b) => sum + b.total);
+    final totalSpent = customerBills
+        .where((b) => !b.isCancelled)
+        .fold<double>(0, (sum, b) => sum + b.total);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Client Details'),
         actions: [
-          IconButton(
-            tooltip: 'Edit client',
-            icon: const Icon(Icons.edit_outlined),
-            onPressed: _editCustomer,
-          ),
+          if (!widget.isStaffMode)
+            IconButton(
+              tooltip: 'Edit client',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: _editCustomer,
+            ),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(24),
         children: [
-          // ── Avatar + name ──────────────────────────────────────────────
+          // â”€â”€ Avatar + name â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           Center(
             child: CircleAvatar(
               radius: 50,
@@ -15103,7 +16751,7 @@ class _CustomerDetailsPageState extends State<_CustomerDetailsPage> {
                       fontSize: 24, fontWeight: FontWeight.bold))),
           const SizedBox(height: 24),
 
-          // ── Stats row: orders + total spent ───────────────────────────
+          // â”€â”€ Stats row: orders + total spent â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           Row(
             children: [
               Expanded(
@@ -15127,7 +16775,7 @@ class _CustomerDetailsPageState extends State<_CustomerDetailsPage> {
           ),
           const SizedBox(height: 16),
 
-          // ── Contact info ───────────────────────────────────────────────
+          // â”€â”€ Contact info â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           _DetailRow(
               icon: Icons.phone, label: 'Phone Number', value: customer.phone),
           const SizedBox(height: 12),
@@ -15144,7 +16792,7 @@ class _CustomerDetailsPageState extends State<_CustomerDetailsPage> {
                 value: customer.referredBy),
           ],
 
-          // ── Bills history ──────────────────────────────────────────────
+          // â”€â”€ Bills history â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           const SizedBox(height: 20),
           Row(
             children: [
@@ -15173,7 +16821,7 @@ class _CustomerDetailsPageState extends State<_CustomerDetailsPage> {
 
           const SizedBox(height: 24),
 
-          // ── Action buttons ─────────────────────────────────────────────
+          // â”€â”€ Action buttons â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           Row(
             children: [
               if (widget.onAddBill != null) ...[

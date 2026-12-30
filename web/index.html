@@ -1,46 +1,132 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="Nupur Beauty Parlour (Only for ladies) management app.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+  <meta name="theme-color" content="#18181B">
+  <meta name="description" content="Nupur Beauty Parlour management, billing, 4x5 receipt printing &amp; UPI QR web app.">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="Nupur Beauty Parlour">
+  <meta name="apple-mobile-web-app-title" content="Parlour Pro">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>Nupur Beauty Parlour</title>
+  <title>Nupur Beauty Parlour — Parlour Pro</title>
   <link rel="manifest" href="manifest.json">
+
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    #app-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background-color: #f8fafc;
+      transition: opacity 0.25s ease, visibility 0.25s ease;
+    }
+    #app-splash.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .splash-badge {
+      width: 60px;
+      height: 60px;
+      border-radius: 16px;
+      background-color: #18181b;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 700;
+      margin-bottom: 16px;
+      letter-spacing: -0.03em;
+    }
+    .splash-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: #0f172a;
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+    }
+    .splash-subtitle {
+      font-size: 13px;
+      color: #64748b;
+      margin-bottom: 24px;
+    }
+    .splash-spinner {
+      width: 24px;
+      height: 24px;
+      border: 2.5px solid #e2e8f0;
+      border-top-color: #18181b;
+      border-radius: 50%;
+      animation: splash-spin 0.75s linear infinite;
+    }
+    @keyframes splash-spin {
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-color-scheme: dark) {
+      html, body, #app-splash { background-color: #09090b; }
+      .splash-badge { background-color: #f4f4f5; color: #09090b; }
+      .splash-title { color: #f4f4f5; }
+      .splash-subtitle { color: #a1a1aa; }
+      .splash-spinner { border-color: #27272a; border-top-color: #f4f4f5; }
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
+  <div id="app-splash" role="status" aria-label="Loading Nupur Beauty Parlour">
+    <div class="splash-badge">N</div>
+    <div class="splash-title">Nupur Beauty Parlour</div>
+    <div class="splash-subtitle">Loading your workspace…</div>
+    <div class="splash-spinner"></div>
+  </div>
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+  <script>
+    window._deferredPwaPrompt = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window._deferredPwaPrompt = e;
+    });
+    window.triggerPwaInstall = function () {
+      if (window._deferredPwaPrompt) {
+        window._deferredPwaPrompt.prompt();
+        window._deferredPwaPrompt.userChoice.finally(function () {
+          window._deferredPwaPrompt = null;
+        });
+        return true;
+      }
+      return false;
+    };
+    window.addEventListener('flutter-first-frame', function () {
+      var splash = document.getElementById('app-splash');
+      if (splash) {
+        splash.classList.add('hidden');
+        setTimeout(function () {
+          if (splash.parentNode) splash.parentNode.removeChild(splash);
+        }, 300);
+      }
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

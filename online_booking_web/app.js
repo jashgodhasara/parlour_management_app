@@ -58,9 +58,6 @@ const TIME_SLOTS = [
 // Parlour contact for direct WhatsApp message
 const PARLOUR_WHATSAPP_NUMBER = "919427451121";
 
-// Global Cloud Storage URL for instant 24/7 internet sync
-const CLOUD_STORAGE_URL = "https://crudcrud.com/api/3ab44908d0ed4fe0ba41a7ae4600b357/bookings";
-
 // Live Backend API base URL (Render or Local)
 const API_BASE_URL = (typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"))
   ? ""
@@ -229,22 +226,6 @@ async function fetchBookedSlots(dateStr) {
     } catch (e) {
       console.error("Firestore error while fetching booked slots:", e);
     }
-  }
-
-  // 3. Fallback to localStorage bookings
-  try {
-    const raw = localStorage.getItem("nupur_bookings");
-    if (raw) {
-      const list = JSON.parse(raw);
-      list.forEach(b => {
-        if (b.bookingDate === dateStr && b.status !== "Cancelled" && b.timeSlot) {
-          const s = b.timeSlot.trim();
-          if (!bookedSlots.includes(s)) bookedSlots.push(s);
-        }
-      });
-    }
-  } catch (e) {
-    console.warn("Could not read local bookings:", e);
   }
 
   return bookedSlots;
@@ -424,24 +405,17 @@ function setupFormListener() {
     submitBtn.innerHTML = `<span>⏳</span> વિનંતી મોકલાઈ રહી છે... (Submitting...)`;
 
     try {
-      // 1. Upload to Global Cloud Storage (works 24/7 everywhere across internet)
-      try {
-        const postRes = await fetch(CLOUD_STORAGE_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bookingData)
-        });
-        if (postRes.ok) {
-          const resObj = await postRes.json();
-          if (resObj && resObj._id) bookingData.id = resObj._id;
-          console.log("✅ Booking uploaded to Global Cloud Store!");
-        }
-      } catch (cloudErr) {
-        console.warn("Global Cloud sync error:", cloudErr);
+      let savedOnServer = false;
+
+      // 1. Write to Firestore if connected
+      if (db && isFirebaseActive) {
+        const docRef = await db.collection("online_bookings").add(bookingData);
+        bookingData.id = docRef.id;
+        savedOnServer = true;
       }
 
-      // 2. Submit to Backend REST API (Render / Express / Local)
-      try {
+      // 2. Submit to Backend REST API if configured and Firestore did not already save
+      if (!savedOnServer && API_BASE_URL) {
         const apiRes = await fetch(`${API_BASE_URL}/api/bookings`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -452,23 +426,16 @@ function setupFormListener() {
           if (resJson && resJson.booking && resJson.booking.id) {
             bookingData.id = resJson.booking.id;
           }
-          console.log("✅ Booking successfully saved to Backend API:", bookingData.id);
+          savedOnServer = true;
+        } else {
+          const errJson = await apiRes.json().catch(() => ({}));
+          throw new Error(errJson.error || `Server error (${apiRes.status})`);
         }
-      } catch (apiErr) {
-        console.warn("Failed to post to backend API:", apiErr);
       }
 
-      // 3. Write to Firestore if connected
-      if (db && isFirebaseActive) {
-        const docRef = await db.collection("online_bookings").add(bookingData);
-        bookingData.id = docRef.id;
-        console.log("Booking successfully added to Firestore with ID:", docRef.id);
+      if (!savedOnServer) {
+        throw new Error("Booking server is unavailable. Please try again later or contact the parlour.");
       }
-
-      // 3. Also cache in localStorage
-      const existing = JSON.parse(localStorage.getItem("nupur_bookings") || "[]");
-      existing.push(bookingData);
-      localStorage.setItem("nupur_bookings", JSON.stringify(existing));
 
       // Refresh slot list so this slot now appears disabled!
       await checkAndRenderSlotsForDate(date);
@@ -476,11 +443,7 @@ function setupFormListener() {
       showSuccessModal(bookingData);
     } catch (err) {
       console.error("Submission error:", err);
-      // Fallback save in localStorage
-      const existing = JSON.parse(localStorage.getItem("nupur_bookings") || "[]");
-      existing.push(bookingData);
-      localStorage.setItem("nupur_bookings", JSON.stringify(existing));
-      showSuccessModal(bookingData);
+      alert("બુકિંગ સેવ થઈ શક્યું નથી. કૃપા કરીને ફરી પ્રયાસ કરો. (Booking could not be saved: " + (err && err.message ? err.message : "Network error") + ")");
     } finally {
       submitBtn.disabled = false;
       submitBtn.innerHTML = `<span class="btn-icon">✨</span><span class="btn-text">Submit Booking Request (બુકિંગ વિનંતી મોકલો)</span>`;
